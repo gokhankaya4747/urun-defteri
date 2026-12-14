@@ -156,7 +156,7 @@ const CALC = (() => {
   const trKey = (l) => (l.transport === "tir" ? "tir" : "gemi");
   function transitDays(D, origin, tr, dest, exceptId) {
     const k = key(origin);
-    const hist = (D.lots || []).filter((x) => x.id !== exceptId && key(x.origin) === k && trKey(x) === tr && (x.dest === "irak" ? "irak" : "mersin") === dest && x.loadDate && x.arriveDate)
+    const hist = (D.lots || []).flatMap((x) => (x.loads?.length ? x.loads.map((ld) => ({ id: x.id + "#" + ld.id, origin: x.origin, dest: x.dest, transport: ld.transport || x.transport, loadDate: ld.loadDate, arriveDate: ld.arriveDate })) : [x])).filter((x) => x.id !== exceptId && key(x.origin) === k && trKey(x) === tr && (x.dest === "irak" ? "irak" : "mersin") === dest && x.loadDate && x.arriveDate)
       .map((x) => daysBetween(x.loadDate, x.arriveDate)).filter((n) => n > 0 && n < 200).sort((a, b) => a - b);
     if (hist.length >= 2) { const m = hist.length >> 1; return { days: hist.length % 2 ? hist[m] : Math.round((hist[m - 1] + hist[m]) / 2), basis: "gecmis", n: hist.length }; }
     const set = (D.settings?.transit?.days || {})[tr + "|" + origin];
@@ -169,6 +169,33 @@ const CALC = (() => {
     if (!l.loadDate || !l.origin) return null;
     const t = transitDays(D, l.origin, trKey(l), l.dest === "irak" ? "irak" : "mersin", l.id);
     return t ? { date: addDays(l.loadDate, t.days), auto: true, ...t } : null;
+  }
+  /* Kısmi yükleme: bir alım parça parça yüklenebilir (l.loads = [{id, kg:{kalemK: kg}, status yuklendi|yolda|depoda, loadDate, transport, eta, arriveDate, ...}]).
+     "Bacak" = alımın yolculuğu ayrı izlenen parçası: yükleme yoksa alımın tamamı tek bacak (eski davranış); varsa her yükleme bir bacak,
+     henüz yüklenmemiş kalan kg da ayrı bir bacak (alımın kendi sipariş / ön ödeme aşamasında). */
+  const LEG_ORD = { siparis: 0, onodeme: 1, yuklendi: 2, yolda: 3, depoda: 4, kapandi: 5 };
+  const loadKg = (ld, k) => +(ld?.kg || {})[k] || 0;
+  const lotRest = (l) => { const m = {}; for (const it of l.items || []) m[it.k] = Math.max(0, (+it.kg || 0) - sum(l.loads || [], (ld) => loadKg(ld, it.k))); return m; };
+  const loadsSorted = (l) => (l.loads || []).slice().sort((a, b) => String(a.loadDate || "9").localeCompare(String(b.loadDate || "9")) || String(a.id).localeCompare(String(b.id)));
+  function legsOf(l) {
+    if (!(l.loads || []).length) return [{ key: l.id, lot: l, ld: null, status: l.status, src: l, kg: Object.fromEntries((l.items || []).map((it) => [it.k, +it.kg || 0])) }];
+    const out = loadsSorted(l).map((ld, i) => ({ key: l.id + "#" + ld.id, lot: l, ld, n: i + 1, status: ld.status || "yuklendi", kg: { ...(ld.kg || {}) },
+      src: { ...l, ...ld, id: l.id + "#" + ld.id, origin: l.origin, dest: l.dest, transport: ld.transport || l.transport, loadDate: ld.loadDate || "", eta: ld.eta || "", arriveDate: ld.arriveDate || "" } }));
+    const rest = lotRest(l);
+    if (sum(Object.values(rest), (x) => x) > 0.5) out.push({ key: l.id + "#rest", lot: l, ld: null, rest: true, kg: rest,
+      status: LEG_ORD[l.status] < 2 ? l.status : l.statusDates?.onodeme ? "onodeme" : "siparis", src: { ...l, id: l.id + "#rest", eta: "", arriveDate: "" } });
+    return out;
+  }
+  // yüklemeler varken alımın genel aşaması = en geride kalan parçanın aşaması (hepsi gelince "depoda")
+  const loadsStatus = (l) => (l.status === "kapandi" ? "kapandi" : legsOf(l).reduce((m, g) => (LEG_ORD[g.status] < LEG_ORD[m] ? g.status : m), "depoda"));
+  // kalemin elde kalan (Irak'a gönderilmemiş) malı hangi aşamada: satış / fire önce gelmiş maldan düşer
+  function itemSplit(ci) {
+    const b = { ord: 0, yol: 0, dep: 0 }, k = ci.it.k;
+    for (const g of legsOf(ci.lot)) { const o = LEG_ORD[g.status] ?? 0, v = +g.kg[k] || 0; if (o >= 4) b.dep += v; else if (o >= 2) b.yol += v; else b.ord += v; }
+    const left = Math.max(0, hereLeft(ci)), kg = +ci.it.kg || 0;
+    let used = Math.max(0, kg - left); for (const z of ["dep", "yol", "ord"]) { const t = Math.min(used, b[z]); b[z] -= t; used -= t; }
+    if (left > kg) b.dep += left - kg; // sayım fazlası
+    return b;
   }
   /* Satış sevkiyatı (müşteriye giden mal): elle tahmini teslim > aynı pazar+taşımadan en az 2 teslim edilmiş sevkiyatın ortası > varsayılan */
   const SALE_TRANSIT = { irak: { tir: 6, gemi: 25 }, ic: { tir: 2, gemi: 5 }, diger: { tir: 10, gemi: 25 } };
@@ -339,7 +366,10 @@ const CALC = (() => {
       const net = ci.kgIn - ci.adjKg - ci.supRetKg - (ci.lostKg || 0); // satılabilir kg: fire, tedarikçiye iade ve konsinyede kaybolan düşülür
       ci.finalCost = net > 0 ? (ci.kgIn * landedOf(ci) + (ci.sevkExp || 0) - (ci.credAmt || 0) + ci.saleExp - ci.saleKur) / net : landedOf(ci);
     }
-    const eta = new Map(); for (const l of lots) if (l.status !== "depoda" && l.status !== "kapandi") { const e = etaOf(D, l); if (e) eta.set(l.id, e); }
+    // tahmini varış: her bacak için ayrı ("lotId#yüklemeId"); alımın kendi anahtarında gelmemiş parçaların en erkeni
+    const eta = new Map(); for (const l of lots) { if (l.status === "kapandi") continue; let first = null;
+      for (const g of legsOf(l)) { if (LEG_ORD[g.status] >= 4) continue; const e = etaOf(D, g.src); if (!e) continue; if (g.key !== l.id) eta.set(g.key, e); if (!first || String(e.date) < String(first.date)) first = e; }
+      if (first) eta.set(l.id, first); }
     for (const s of sales) { const e = saleEtaOf(D, s); if (e) eta.set("s:" + s.id, e); }
     return { item, lot, sale, is, eta, events, unalloc, payUSD };
   }
@@ -387,7 +417,7 @@ const CALC = (() => {
         "Aşama": H.stage(l), "Varış yeri": isIrakDest(l) ? "Doğrudan Irak deposu" : "Mersin SB",
         "Alım toplam USD": r2(c.costUSD), "İade / indirim USD": r2(c.cred), "Ödenen USD": r2(c.paid), "Kalan borç USD": r2(c.due),
         "Alım kârı USD (satılan kısım)": r2(c.profit), "Bizim kâr payımız USD": l.ortak?.on ? r2(c.ourProfit) : r2(c.profit), "Ortaktan beklenen USD": l.ortak?.on ? r2(c.odue) : "",
-        "Sipariş": l.orderDate || "", "Yükleme": l.loadDate || "", "Tahmini varış": R.eta?.get(l.id)?.date || l.eta || "", "Varış tahmini nasıl": R.eta?.get(l.id) ? (R.eta.get(l.id).auto ? `yükleme + ${R.eta.get(l.id).days} gün` : "elle girildi") : "", "Varış": l.arriveDate || "", "Taşıma": l.transport === "tir" ? "TIR" : "Gemi",
+        "Sipariş": l.orderDate || "", "Yükleme": (l.loads || []).length ? loadsSorted(l).map((ld) => `${ld.loadDate || "?"} ${sum(Object.values(ld.kg || {}), (x) => x)} kg${ld.arriveDate ? " (geldi " + ld.arriveDate + ")" : ""}`).join("; ") : l.loadDate || "", "Tahmini varış": R.eta?.get(l.id)?.date || l.eta || "", "Varış tahmini nasıl": R.eta?.get(l.id) ? (R.eta.get(l.id).auto ? `yükleme + ${R.eta.get(l.id).days} gün` : "elle girildi") : "", "Varış": l.arriveDate || "", "Taşıma": l.transport === "tir" ? "TIR" : "Gemi",
         "Gemi / nakliye firması": l.transport === "tir" ? l.trucker || "" : l.carrier || l.vessel || "", "Konteyner no": (Array.isArray(l.cntNos) ? l.cntNos : [l.cntNos]).filter(Boolean).join(", "),
         "Konşimento": l.bl || "", "Booking": l.booking || "", "TIR plakası": (l.plates || []).join(", "), "CMR": l.cmr || "", "Fatura no": l.invoiceNo || "", "Not": l.note || "" }; }); });
     // satış satırı: kâr o satıra düşen olaylardan (satış, iade, kayıp, satış masrafı payı, kapama payı)
@@ -464,7 +494,7 @@ const CALC = (() => {
     return { ci, lines, totalCost, kgIn: ci.kgIn, fireKg, supRetKg, lostKg, sellKg, perKg: sellKg > 0 ? totalCost / sellKg : null, soldKg, rev, avgPrice: soldKg > 0 ? rev / soldKg : null, stockKg: itemStock(ci) + (ci.konsKg || 0) };
   }
 
-  return { compute, partyBalances, sheets, costBreakdown, transitDays, etaOf, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
+  return { compute, partyBalances, sheets, costBreakdown, transitDays, etaOf, legsOf, loadsStatus, itemSplit, lotRest, loadsSorted, LEG_ORD, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
 })();
 // </calc.js>
 const usd = (a: any, c: string, k: any) => (c === "TL" || c === "IQD" ? (+k > 0 ? (+a || 0) / +k : 0) : +a || 0);
@@ -586,14 +616,16 @@ function digestHtml(M: ReturnType<typeof model>) {
       ], [3]);
     }
     // yoldaki mallar
-    const etaD = (l: any) => M.R.eta.get(l.id)?.date || "";
-    const coming = lots.filter((l: any) => (l.status === "yuklendi" || l.status === "yolda") && etaD(l) && daysTo(etaD(l)) <= 21).sort((a: any, b: any) => etaD(a).localeCompare(etaD(b)));
-    const noEta = lots.filter((l: any) => (l.status === "yuklendi" || l.status === "yolda") && !etaD(l));
+    // kısmi yüklenen alımın her yüklemesi ayrı satır (g.src = yüklemenin kendi taşıma bilgisi)
+    const legs = lots.filter((l: any) => l.status !== "kapandi").flatMap((l: any) => CALC.legsOf(l).filter((g: any) => g.status === "yuklendi" || g.status === "yolda").map((g: any) => ({ l, g, E: M.R.eta.get(g.key) })));
+    const legLbl = (x: any) => lotLabel(x.l) + (x.l.loads?.length ? ` · ${x.g.n}. yükleme ${fmt0.format(Math.round(Object.values(x.g.kg).reduce((a: number, b: any) => a + (+b || 0), 0)))} kg` : "");
+    const coming = legs.filter((x: any) => x.E && daysTo(x.E.date) <= 21).sort((a: any, b: any) => String(a.E.date).localeCompare(String(b.E.date)));
+    const noEta = legs.filter((x: any) => !x.E);
     const via = (l: any) => esc((l.transport === "tir" ? ["TIR", l.trucker, ...(l.plates || [])] : [l.carrier]).filter(Boolean).join(" · ") || "—") + (l.dest === "irak" ? " → Irak deposu" : "");
     h += `<h2 style="${css.h2}">Yoldaki mallar</h2>`;
     h += coming.length || noEta.length ? tbl(["Alım", "Gemi / nakliye", "Tahmini varış", ""], [
-      ...coming.map((l: any) => { const d = daysTo(etaD(l)); return [lotLabel(l), via(l), (M.R.eta.get(l.id)?.auto ? "~" : "") + fd(etaD(l)), d < 0 ? `<b style="color:#B3261E">${-d} gün gecikti</b>` : d === 0 ? "<b>bugün</b>" : `${d} gün`]; }),
-      ...noEta.map((l: any) => [lotLabel(l), via(l), "girilmedi", ST[l.status]]),
+      ...coming.map((x: any) => { const d = daysTo(x.E.date); return [legLbl(x), via(x.g.src), (x.E.auto ? "~" : "") + fd(x.E.date), d < 0 ? `<b style="color:#B3261E">${-d} gün gecikti</b>` : d === 0 ? "<b>bugün</b>" : `${d} gün`]; }),
+      ...noEta.map((x: any) => [legLbl(x), via(x.g.src), "girilmedi", ST[x.g.status]]),
     ], [3]) : `<p style="${css.muted}">Yolda mal yok.</p>`;
     // stok: bizde (Mersin SB, Irak deposu), ortakta, konsinyede — ürünler arası toplam yok
     const stock = new Map<string, Map<string, { kg: number; cost: number; fc: number }>>();
@@ -601,8 +633,8 @@ function digestHtml(M: ReturnType<typeof model>) {
     for (const ci of M.R.item.values()) {
       const l = ci.lot; if (!fil(l.firmId) || l.status === "kapandi") continue; const p = M.prodName(ci.it), md = ci.it.model || "—";
       if (ci.konsKg > 0.5) put(p, `${md} · konsinyede`, ci.konsKg, ci);
-      if (l.status !== "depoda") continue;
-      const here = Math.max(0, CALC.hereLeft(ci)), ir = Math.max(0, CALC.irakLeft(ci));
+      const here = l.status === "depoda" ? Math.max(0, CALC.hereLeft(ci)) : CALC.itemSplit(ci).dep, ir = Math.max(0, CALC.irakLeft(ci)); // kısmi yüklemede gelen parça stokta
+      if (here + ir <= 0.5) continue;
       if (l.ortak?.on) { put(p, `${md} · ortakta (${M.pname(l.ortak.partnerId)})`, here + ir, ci); continue; }
       if (l.dest === "irak") put(p, `${md} · Irak deposu`, here, ci); else { put(p, `${md} · Mersin SB`, here, ci); put(p, `${md} · Irak deposu`, ir, ci, true); }
     }
@@ -920,16 +952,18 @@ async function doBildirim() {
   if (log.__last === t) return { ok: true, atlandi: "bugün gönderildi" };
   const M = model(await allDocs());
   const alerts: { k: string; pref: string; title: string; body: string; url: string }[] = [];
-  const lotLabel = (l: any) => `${l.code} ${[...new Set(l.items.map((it: any) => M.prodName(it)))].join(", ")}`;
+  const lotLabel0 = (l: any) => `${l.code} ${[...new Set(l.items.map((it: any) => M.prodName(it)))].join(", ")}`;
   for (const l of M.lots) {
-    const E = M.R.eta.get(l.id);
-    if ((l.status === "yuklendi" || l.status === "yolda") && E) {
+    for (const g of (l.status === "kapandi" ? [] : CALC.legsOf(l))) { // kısmi yüklemede her yükleme için ayrı uyarı
+    const E = M.R.eta.get(g.key), L = g.src;
+    if ((g.status === "yuklendi" || g.status === "yolda") && E) {
       const d = daysTo(E.date);
-      const tir = l.transport === "tir", w = tir ? "TIR" : "Konteyner", via = tir ? [l.trucker, ...(l.plates || [])].filter(Boolean).join(" · ") : l.carrier;
+      const tir = L.transport === "tir", w = tir ? "TIR" : "Konteyner", via = tir ? [L.trucker, ...(L.plates || [])].filter(Boolean).join(" · ") : L.carrier;
       const yer = l.dest === "irak" ? "Irak deposunda" : "Mersin'de";
-      if (d === 3 || d === 1 || d === 0) alerts.push({ k: `eta:${l.id}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini: " : ""}${d === 0 ? `${w} bugün ${yer}` : `${w} ${d === 1 ? "yarın" : "3 gün sonra"} ${yer}`}`, body: `${lotLabel(l)}${via ? " · " + via : ""}${E.auto ? ` · yükleme + ${E.days} gün` : ""}`, url: `./#lot=${l.id}` });
-      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `eta:${l.id}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini varış" : "Varış"} ${-d} gün geçti`, body: `${lotLabel(l)} · ${tir ? "nakliyeciden" : "gemi firmasından"} kontrol et; geldiyse "Depoda" işaretle`, url: `./#lot=${l.id}` });
-    }
+      const lotLabel = (l: any) => lotLabel0(l) + (l.loads?.length ? ` · ${g.n}. yükleme` : "");
+      if (d === 3 || d === 1 || d === 0) alerts.push({ k: `eta:${g.key}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini: " : ""}${d === 0 ? `${w} bugün ${yer}` : `${w} ${d === 1 ? "yarın" : "3 gün sonra"} ${yer}`}`, body: `${lotLabel(l)}${via ? " · " + via : ""}${E.auto ? ` · yükleme + ${E.days} gün` : ""}`, url: `./#lot=${l.id}` });
+      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `eta:${g.key}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini varış" : "Varış"} ${-d} gün geçti`, body: `${lotLabel(l)} · ${tir ? "nakliyeciden" : "gemi firmasından"} kontrol et; geldiyse "Depoda" işaretle`, url: `./#lot=${l.id}` });
+    } }
     const c = M.lotC.get(l.id);
     if (l.payDue && c && c.due > 1) {
       const d = daysTo(l.payDue);

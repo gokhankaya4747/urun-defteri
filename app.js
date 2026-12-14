@@ -199,7 +199,8 @@ function prodStats(pid){
     if(st!=="kapandi"&&left+ir>0.5){ r.fcKg+=left+ir; r.fcW+=(left+ir)*ci.finalCost; }
     if(ci.lot.ortak?.on&&st==="depoda"){ r.ortak+=left+ir; r.ortakCost+=(left+ir)*landedOf(ci); continue; } // ortak malı ortağın elinde: bizim Mersin/Irak stoğumuz değil
     if(ir>0&&st!=="kapandi"){ r.irak+=ir; r.irakCost+=ir*CALC.landedIrakOf(ci); }
-    if(st==="siparis"||st==="onodeme") r.ord+=left; else if(st==="yuklendi"||st==="yolda") r.yol+=left; else if(st==="depoda"){ if(isIrakDest(ci.lot)){ r.irak+=left; r.irakCost+=left*landedOf(ci); } else { r.dep+=left; r.depCost+=left*landedOf(ci); } }
+    if(st==="kapandi") continue; const sp=CALC.itemSplit(ci); r.ord+=sp.ord; r.yol+=sp.yol; // kısmi yüklemede aynı kalemin bir kısmı yolda, bir kısmı depoda olabilir
+    if(isIrakDest(ci.lot)){ r.irak+=sp.dep; r.irakCost+=sp.dep*landedOf(ci); } else { r.dep+=sp.dep; r.depCost+=sp.dep*landedOf(ci); }
   }
   // bu yılın satışı: gerçekleştiği tarihe göre (konsinyede "satıldı" tarihi), iadeler düşülmüş
   for(const e of C.events){ if((e.kind!=="sale"&&e.kind!=="ret")||!(e.date||"").startsWith(yr)||!inFirm({firmId:e.firm})||!matchProd(e.ci.it,pid)) continue; const r=g(e.ci.it.model); r.soldY+=e.kg||0; r.revY+=e.rev||0; }
@@ -266,37 +267,40 @@ const outShipments = () => S.sales.filter(s=>inFirm(s)&&s.ship&&s.ship.status!==
 function shipRow({s,e}){ const d=e?etaDays(e):null;
   return `<button type="button" class="row arr" data-sale="${s.id}"><span class="typeic s">${s.ship.transport==="gemi"?"GEMİ":"TIR"}</span><span class="main"><div class="t">→ ${esc(saleCustomer(s))} · ${esc(saleLinesTxt(s))}</div><div class="sub">${shipName(s.ship.status)}${s.ship.loadDate?` · yüklendi ${fds(s.ship.loadDate)}`:""}${(s.ship.plates||[]).length?` · ${esc(s.ship.plates.join(", "))}`:""}${e?` · teslim ${e.auto?"~":""}${fd(e.date)}`:" · tarih yok"}</div></span>
     ${e?`<span class="end"><div class="a" style="color:${d<0?"var(--bad)":d<=1?"var(--warn)":""}">${d<0?`${-d} gün gecikti`:d===0?"bugün":`${d} gün`}</div><div class="b">${e.auto?"tahmini":"kesin"}</div></span>`:""}</button>`; }
+/* henüz gelmemiş mallar, parça parça: kısmi yüklenen alımın her yüklemesi (ve yüklenmeyen kalanı) ayrı satır */
+const openLegs = () => S.lots.filter(l=>inFirm(l)&&l.status!=="kapandi").flatMap(l=>CALC.legsOf(l).filter(g=>STI[g.status]<STI.depoda).map(g=>({l,g,e:C.eta.get(g.key)||null})));
+const legTag = g => g.lot.loads?.length ? ` · ${legName(g).toLowerCase()} ${nf0.format(sum(Object.values(g.kg),x=>x))} kg` : "";
 function transitHTML(){
-  const ls=S.lots.filter(l=>inFirm(l)&&STI[l.status]<STI.depoda).map(l=>({l,e:etaI(l)})).filter(x=>x.e&&(STI[x.l.status]>=STI.yuklendi||x.l.loadDate)).sort((a,b)=>String(a.e.date).localeCompare(String(b.e.date)));
+  const ls=openLegs().filter(x=>x.e&&(STI[x.g.status]>=STI.yuklendi||x.g.src.loadDate)).sort((a,b)=>String(a.e.date).localeCompare(String(b.e.date)));
   const outs=outShipments().filter(x=>x.s.ship.status!=="hazir"||x.e);
   if(!ls.length&&outs.length) return `<div class="dsec pendsec"><div class="h"><h4>Yoldaki mallar</h4><button class="btn sm" type="button" data-act="arrivals">Tüm varışlar ›</button></div><div class="panel rows">${outs.map(shipRow).join("")}</div></div>`;
   if(!ls.length) return S.lots.some(l=>inFirm(l)&&STI[l.status]<STI.depoda)?`<div class="dsec pendsec"><div class="h"><h4>Yoldaki mallar</h4><button class="btn sm" type="button" data-act="arrivals">Tüm varışlar ›</button></div></div>`:"";
-  return `<div class="dsec pendsec"><div class="h"><h4>Yoldaki mallar</h4><button class="btn sm" type="button" data-act="arrivals">Tüm varışlar ›</button></div><div class="panel rows">${ls.map(({l,e})=>{ const d=etaDays(e);
-    return `<button type="button" class="row" data-lot="${l.id}"><span class="typeic tir">${isTir(l)?"TIR":"GEMİ"}</span><span class="main"><div class="t">${esc(lotProducts(l))} · ${esc(l.origin||lotSupplier(l))}</div><div class="sub">${STI[l.status]<STI.yuklendi?`yükleme ${fds(l.loadDate)} (planlanan) · `:`yüklendi ${fds(l.loadDate)} · `}varış ${e.auto?"~":""}${fd(e.date)}${e.auto?` · ${e.days} gün`:""}${isIrakDest(l)?" · Irak deposu":""}</div></span>
+  return `<div class="dsec pendsec"><div class="h"><h4>Yoldaki mallar</h4><button class="btn sm" type="button" data-act="arrivals">Tüm varışlar ›</button></div><div class="panel rows">${ls.map(({l,g,e})=>{ const d=etaDays(e), L=g.src;
+    return `<button type="button" class="row" data-lot="${l.id}"><span class="typeic tir">${isTir(L)?"TIR":"GEMİ"}</span><span class="main"><div class="t">${esc(lotProducts(l))} · ${esc(l.origin||lotSupplier(l))}${legTag(g)}</div><div class="sub">${STI[g.status]<STI.yuklendi?`yükleme ${fds(L.loadDate)} (planlanan) · `:`yüklendi ${fds(L.loadDate)} · `}varış ${e.auto?"~":""}${fd(e.date)}${e.auto?` · ${e.days} gün`:""}${isIrakDest(l)?" · Irak deposu":""}</div></span>
       <span class="end"><div class="a" style="color:${d<0?"var(--bad)":d<=3?"var(--warn)":""}">${d<0?`${-d} gün gecikti`:d===0?"bugün":`${d} gün`}</div><div class="b">${e.auto?"tahmini":"gemi firması"}</div></span></button>`; }).join("")}${outs.map(shipRow).join("")}</div></div>`;
 }
 /* Varışlar: henüz gelmemiş bütün mallar, tahmini varışa göre aylara ayrılmış; altta son gelenler (tahmin ne kadar tuttu) */
 function sArrivals(){
-  const lots=S.lots.filter(l=>inFirm(l)&&STI[l.status]<STI.depoda);
-  const withE=lots.map(l=>({l,e:etaI(l)})).filter(x=>x.e).sort((a,b)=>String(a.e.date).localeCompare(String(b.e.date)));
-  const noE=lots.filter(l=>!etaI(l));
-  const kgTxt=l=>l.items.map(it=>`${esc(itemLabel(it))} <b>${nf0.format(+it.kg||0)} kg</b>`).join(" · ");
-  const row=(l,e)=>{ const d=e?etaDays(e):null;
-    return `<button type="button" class="row arr" data-lot="${l.id}"><span class="typeic tir">${isTir(l)?"TIR":"GEMİ"}</span><span class="main"><div class="t">${kgTxt(l)}</div>
-      <div class="sub">${esc(l.origin||"menşe yok")} · ${esc(lotSupplier(l))} · ${esc(stT(l,l.status))}${l.loadDate?` · yükleme ${fds(l.loadDate)}${STI[l.status]<STI.yuklendi?" (planlanan)":""}`:""}${isIrakDest(l)?" · → Irak deposu":""} · ${l.ortak?.on?"ortak":esc(firmName(l.firmId))}</div>
-      ${e?`<div class="sub">varış <b>${e.auto?"~":""}${fd(e.date)}</b> ${e.auto?`<span class="muted">(yükleme + ${e.days} gün, ${basisTxt(e)})</span>`:`<span class="muted">(gemi firması)</span>`}</div>`:`<div class="sub" style="color:var(--warn)">${!l.origin?"Menşe":"Yükleme tarihi"} yazılmamış; alımı düzenleyip ekle</div>`}</span>
+  const lots=openLegs();
+  const withE=lots.filter(x=>x.e).sort((a,b)=>String(a.e.date).localeCompare(String(b.e.date)));
+  const noE=lots.filter(x=>!x.e);
+  const row=(x,e)=>{ const {l,g}=x, L=g.src, d=e?etaDays(e):null;
+    return `<button type="button" class="row arr" data-lot="${l.id}"><span class="typeic tir">${isTir(L)?"TIR":"GEMİ"}</span><span class="main"><div class="t">${legKgTxt(l,g.kg)}</div>
+      <div class="sub">${esc(l.origin||"menşe yok")} · ${esc(lotSupplier(l))} · ${hasLoads(l)?`${esc(legName(g))} · ${g.rest?esc(stT(l,g.status)):ldStName(l,g.status)}`:esc(stT(l,l.status))}${L.loadDate?` · yükleme ${fds(L.loadDate)}${STI[g.status]<STI.yuklendi?" (planlanan)":""}`:""}${isIrakDest(l)?" · → Irak deposu":""} · ${l.ortak?.on?"ortak":esc(firmName(l.firmId))}</div>
+      ${e?`<div class="sub">varış <b>${e.auto?"~":""}${fd(e.date)}</b> ${e.auto?`<span class="muted">(yükleme + ${e.days} gün, ${basisTxt(e)})</span>`:`<span class="muted">(gemi firması)</span>`}</div>`:`<div class="sub" style="color:var(--warn)">${!l.origin?"Menşe yazılmamış; alımı düzenleyip ekle":g.rest&&hasLoads(l)?"Yüklenince “+ Kalanı yükle” ile gir":!L.loadDate?"Yükleme tarihi yazılmamış; alımı düzenleyip ekle":`${esc(l.origin)}'den ${isTir(L)?"TIR":"gemi"} için yol süresi yok; tahmini varışı ${hasLoads(l)?"yüklemeyi":"alımı"} düzenleyip yaz ya da Ayarlar → Yol süreleri'nden ekle`}</div>`}</span>
       ${e?`<span class="end"><div class="a" style="color:${d<0?"var(--bad)":d<=3?"var(--warn)":""}">${d<0?`${-d} gün gecikti`:d===0?"bugün":`${d} gün`}</div><div class="b">${e.auto?"tahmini":"kesin"}</div></span>`:""}</button>`; };
   const late=withE.filter(x=>etaDays(x.e)<0), months=new Map();
   for(const x of withE.filter(x=>etaDays(x.e)>=0)){ const m=String(x.e.date).slice(0,7); if(!months.has(m)) months.set(m,[]); months.get(m).push(x); }
   const mName=m=>`${MONTHS_TR[+m.slice(5,7)-1]} ${m.slice(0,4)}`;
-  const recent=S.lots.filter(l=>inFirm(l)&&l.arriveDate&&l.loadDate&&daysSince(l.arriveDate)<=60).sort((a,b)=>String(b.arriveDate).localeCompare(String(a.arriveDate))).slice(0,10);
+  const recent=S.lots.filter(inFirm).flatMap(l=>hasLoads(l)?l.loads.map(ld=>({l,id:l.id,loadDate:ld.loadDate,arriveDate:ld.arriveDate,kg:ldKg(ld)})):[{l,id:l.id,loadDate:l.loadDate,arriveDate:l.arriveDate}])
+    .filter(x=>x.arriveDate&&x.loadDate&&daysSince(x.arriveDate)<=60).sort((a,b)=>String(b.arriveDate).localeCompare(String(a.arriveDate))).slice(0,10);
   let body=!lots.length&&!outShipments().length?`<div class="empty">Yolda ya da siparişte mal yok.</div>`:"";
-  if(late.length) body+=`<h3 class="acch" style="color:var(--bad)">Gecikenler (geldiyse “Depoda” işaretle)</h3><div class="panel rows">${late.map(x=>row(x.l,x.e)).join("")}</div>`;
-  for(const [m,xs] of months) body+=`<h3 class="acch">${mName(m)} <span class="muted" style="font-weight:400">· ${xs.length} alım</span></h3><div class="panel rows">${xs.map(x=>row(x.l,x.e)).join("")}</div>`;
-  if(noE.length) body+=`<h3 class="acch">Varış tarihi hesaplanamayanlar</h3><div class="panel rows">${noE.map(l=>row(l,null)).join("")}</div>`;
+  if(late.length) body+=`<h3 class="acch" style="color:var(--bad)">Gecikenler (geldiyse “Depoda” işaretle)</h3><div class="panel rows">${late.map(x=>row(x,x.e)).join("")}</div>`;
+  for(const [m,xs] of months) body+=`<h3 class="acch">${mName(m)} <span class="muted" style="font-weight:400">· ${xs.length} ${xs.some(x=>hasLoads(x.l))?"sevkiyat":"alım"}</span></h3><div class="panel rows">${xs.map(x=>row(x,x.e)).join("")}</div>`;
+  if(noE.length) body+=`<h3 class="acch">Varış tarihi hesaplanamayanlar</h3><div class="panel rows">${noE.map(x=>row(x,null)).join("")}</div>`;
   const outs=outShipments(); if(outs.length) body+=`<h3 class="acch">Müşteriye giden sevkiyatlar</h3><div class="panel rows">${outs.map(shipRow).join("")}</div>`;
-  if(recent.length) body+=`<details class="dmore"><summary>Son gelenler · tahmin ne kadar tuttu</summary><div class="panel rows">${recent.map(l=>{ const real=Math.round((Date.parse(l.arriveDate)-Date.parse(l.loadDate))/864e5);
-    return `<button type="button" class="row" data-lot="${l.id}"><span class="main"><div class="t">${esc(lotProducts(l))} · ${esc(l.origin||"")}</div><div class="sub">yükleme ${fds(l.loadDate)} → geldi ${fds(l.arriveDate)}</div></span><span class="end"><div class="a">${real} gün</div><div class="b">gerçek yol süresi</div></span></button>`; }).join("")}</div></details>`;
+  if(recent.length) body+=`<details class="dmore"><summary>Son gelenler · tahmin ne kadar tuttu</summary><div class="panel rows">${recent.map(x=>{ const l=x.l, real=Math.round((Date.parse(x.arriveDate)-Date.parse(x.loadDate))/864e5);
+    return `<button type="button" class="row" data-lot="${l.id}"><span class="main"><div class="t">${esc(lotProducts(l))} · ${esc(l.origin||"")}${x.kg?` · ${nf0.format(x.kg)} kg`:""}</div><div class="sub">yükleme ${fds(x.loadDate)} → geldi ${fds(x.arriveDate)}</div></span><span class="end"><div class="a">${real} gün</div><div class="b">gerçek yol süresi</div></span></button>`; }).join("")}</div></details>`;
   body+=`<p class="muted foot-note">“~” işaretli tarihler yükleme tarihi + ülkenin yol süresidir; sistem o ülkeden gelen her yeni malla bu süreyi kendi geçmişine göre düzeltir. Süreleri Ayarlar → Yol süreleri'nden değiştirebilirsin.</p>`;
   return {title:"Varışlar",body};
 }
@@ -346,6 +350,9 @@ function lotCard(l){
   let line3="";
   if(d!==null) line3=`Varış ${e.auto?"~":""}${fds(e.date)} · ${d<0?`<span style="color:var(--bad)">${-d} gün gecikti</span>`:d===0?"bugün":d+" gün"}`;
   else if(l.orderDate && STI[l.status]<=1) line3=`Sipariş ${fds(l.orderDate)}`;
+  if(hasLoads(l)&&l.status!=="kapandi"){ const b={ord:0,yol:0,dep:0}; for(const g of CALC.legsOf(l)){ const o=STI[g.status], v=sum(Object.values(g.kg),x=>x); if(o>=STI.depoda) b.dep+=v; else if(o>=STI.yuklendi) b.yol+=v; else b.ord+=v; }
+    const t=[b.dep>0.5?`${nf0.format(b.dep)} kg geldi`:"",b.yol>0.5?`${nf0.format(b.yol)} kg yolda`:"",b.ord>0.5?`${nf0.format(b.ord)} kg yüklenmedi`:""].filter(Boolean).join(" · ");
+    if(t) line3=`<span class="badge">Parça parça</span> ${t}${line3?"<br>"+line3:""}`; }
   return `<button type="button" class="card" data-lot="${l.id}">
     <div class="top1"><span class="mono muted">${esc(l.code||"—")}</span>${isIrakDest(l)?`<span class="badge">→ Irak deposu</span>`:""}${l.ortak?.on?`<span class="badge">Ortak</span>`:firmTag(l.firmId)}</div>
     <div class="prod">${esc(lotSupplier(l))}</div>
@@ -611,7 +618,8 @@ function sLot(id){
   const unit=l.priceUnit==="ton"?"ton":"kg";
   const anyIrak=l.items.some(it=>C.item.get(l.id+"|"+it.k)?.irakIn>0);
   const itRows=l.items.map(it=>{ const ci=C.item.get(l.id+"|"+it.k); const sold=ci?.soldKg||0; const here=Math.max(0,ci?hereLeft(ci):(+it.kg||0)), ir=ci?Math.max(0,irakLeft(ci)):0;
-    const stk=l.ortak?.on&&l.status==="depoda"?[["ortak","Ortakta",here+ir]]:isIrakDest(l)&&l.status==="depoda"?[["irak","Irak deposu",here]]:[[l.status,stS(l,l.status),here],["irak","Irak",ir]];
+    const sp=ci?CALC.itemSplit(ci):{ord:here,yol:0,dep:0}, ordK=STI[l.status]<STI.yuklendi?l.status:"siparis", yolK=hasLoads(l)?"yolda":STI[l.status]<STI.depoda?l.status:"yolda";
+    const stk=l.ortak?.on&&l.status==="depoda"?[["ortak","Ortakta",here+ir]]:hasLoads(l)||l.status!=="depoda"?[[ordK,hasLoads(l)?"Yüklenmedi":stS(l,ordK),sp.ord],[yolK,stS(l,yolK),sp.yol],[isIrakDest(l)?"irak":"depoda",stS(l,"depoda"),sp.dep],["irak","Irak",ir]]:isIrakDest(l)?[["irak","Irak deposu",here]]:[["depoda",stS(l,"depoda"),here],["irak","Irak",ir]];
     if(ci?.konsKg>0.5) stk.push(["kons","Konsinyede",ci.konsKg]);
     return `<div class="row lline"><span class="main"><div class="t">${esc(itemProd(it))} <span class="mdl">${esc(it.model||"")}</span></div>
       <div class="sub">${nf0.format(+it.kg||0)} kg alındı${sold>0.5?` · ${nf0.format(sold)} kg satıldı`:""}${ci?.adjKg?` · ${ci.adjKg>0?nf0.format(ci.adjKg)+" kg fire":nf0.format(-ci.adjKg)+" kg fazla"}`:""}${ci?.supRetKg?` · ${nf0.format(ci.supRetKg)} kg tedarikçiye iade`:""}${ci&&Math.abs(landedOf(ci)-ci.cu)>0.0005?`<span class="fin"> · maliyet <b>$${nf4.format(landedOf(ci))}/kg</b></span>`:""}${ci?.sevkExp?`<span class="fin"> · Irak'ta <b>$${nf4.format(CALC.landedIrakOf(ci))}/kg</b></span>`:""}${ci?`<span class="fin"> · <button class="linkbtn" type="button" data-act="costb" data-lot="${l.id}" data-ik="${esc(it.k)}">son maliyet <b>$${nf4.format(ci.finalCost)}/kg</b> ›</button></span>`:""}</div>
@@ -653,19 +661,21 @@ function sLot(id){
   const nums=[...cntList(l).map(n=>["Konteyner",n]),...(l.bl?[["B/L",l.bl]]:[]),...(l.booking?[["Booking",l.booking]]:[])];
   const E=etaI(l);
   const plates=l.plates||[];
-  const track = isTir(l) ? `<div class="trackbox"><div class="tb-h"><b>TIR · ${esc(l.trucker||"nakliye firması girilmedi")}</b>${E?`<span class="muted">Tahmini varış ${etaTxt(E)}</span>`:""}</div>
+  const track = hasLoads(l) ? "" : isTir(l) ? `<div class="trackbox"><div class="tb-h"><b>TIR · ${esc(l.trucker||"nakliye firması girilmedi")}</b>${E?`<span class="muted">Tahmini varış ${etaTxt(E)}</span>`:""}</div>
     ${plates.length||l.cmr?`<div class="tb-nums">${plates.map(n=>`<button type="button" class="trk" data-trackcopy="${esc(n)}"><span class="muted">Plaka</span> <span class="mono">${esc(n)}</span></button>`).join("")}${l.cmr?`<button type="button" class="trk" data-trackcopy="${esc(l.cmr)}"><span class="muted">CMR</span> <span class="mono">${esc(l.cmr)}</span></button>`:""}</div><div class="muted" style="font-size:12px">Dokununca numara kopyalanır.</div>`:`<div class="muted" style="font-size:13px">Plaka ve CMR no'yu “Düzenle”den girebilirsin.</div>`}</div>`
     : nums.length||l.carrier||E ? `<div class="trackbox"><div class="tb-h"><b>${esc(l.carrier||carrierOf("",nums[0]?.[1])||"Gemi takibi")}</b>${E?`<span class="muted">Tahmini varış ${etaTxt(E)}</span>`:""}</div>
     ${nums.length?(()=>{ const ti=nums.map(([t,n])=>({t,n,...trackInfo(l.carrier,n,t)})); const nm=ti.find(x=>x.name)?.name; const allDeep=ti.every(x=>x.deep);
       return `<div class="tb-nums">${ti.map(x=>`<a class="trk" href="${esc(x.url)}" target="_blank" rel="noopener" data-trackcopy="${esc(x.n)}" ${x.deep?"":`data-trackpaste="1"`}><span class="muted">${x.t}</span> <span class="mono">${esc(x.n)}</span> ${svg('<path d="M7 17L17 7M9 7h8v8"/>',13)}</a>`).join("")}</div>${!nm||!allDeep||!l.carrier?`<div class="muted" style="font-size:12px">${!nm?"Gemi firması girilmedi; numara kopyalanıp genel takip sitesi açılır.":!allDeep?"Numara kopyalanır, açılan sayfada yapıştır.":""}${nm&&!l.carrier?`Firma numaradan bulundu: ${esc(nm)}.`:""}</div>`:""}`; })():``}</div>` : "";
   const body=`<div class="dhead"><div class="code">${stPill(l.status,l)}${firmTag(l.firmId)}${o?`<span class="badge">Ortak alım</span>`:""}${exBadge(l)}</div><div class="ttl">${esc(lotProducts(l))}</div><div class="muted">${esc(lotSupplier(l))}${l.origin?" · "+esc(l.origin):""}</div></div>
     <div class="stepper" role="group" aria-label="Aşama">${step}</div>
-    ${canWrite&&next&&next.k!=="kapandi"?`<button class="btn pri" type="button" data-setst="${next.k}">${stT(l,next.k)} olarak işaretle →</button>`:""}
+    ${hasLoads(l)&&l.status!=="kapandi"?`<div class="fnote">Bu alım <b>parça parça</b> yükleniyor; aşamayı en geride kalan parça gösterir. Her yüklemeyi aşağıdaki <b>Yüklemeler</b> bölümünden ayrı işaretle.</div>${canWrite&&restKg(l)>0.5?`<button class="btn pri" type="button" data-act="load-new" data-id="${l.id}">Kalan ${nf0.format(restKg(l))} kg'yi yükle →</button>`:""}`
+      :canWrite&&next&&next.k!=="kapandi"?`<button class="btn pri" type="button" data-setst="${next.k}">${stT(l,next.k)} olarak işaretle →</button>`:""}
     ${l.status==="kapandi"&&lotLeft(l)>0.5?`<div class="fnote">Bu alım kapalı ama <b>${nf0.format(lotLeft(l))} kg</b> malı satılmamış görünüyor; bu yüzden Ürünler'de ve satış listesinde çıkmıyor. Mal duruyorsa tekrar aç.${canWrite?` <button class="btn sm pri" type="button" data-setst="depoda">Tekrar aç (${stS(l,"depoda")})</button>`:""}</div>`:""}
     ${money}
     ${track}
-    <div class="dsec"><div class="h"><h4>Mallar</h4>${canWrite&&db&&STI[l.status]>=4?`<button class="btn sm" type="button" data-act="adj-new" data-id="${l.id}">Fire / stok düzelt</button>`:""}</div>
+    <div class="dsec"><div class="h"><h4>Mallar</h4>${canWrite&&db&&(STI[l.status]>=4||lotDepKg(l)>0.5)?`<button class="btn sm" type="button" data-act="adj-new" data-id="${l.id}">Fire / stok düzelt</button>`:""}</div>
     <div class="panel rows">${itRows}</div>${adjSec(l)}</div>
+    ${loadsSec(l)}
     ${sevkSec(l)}
     ${ortak}
     ${docsSec("lots",l,"Alış faturası, konşimento, menşe şahadetnamesi gibi belgelerin fotoğrafını çek ya da PDF ekle.")}
@@ -680,7 +690,7 @@ function sLot(id){
     <div class="dsec"><div class="h"><h4>Alımın masrafları</h4>${canWrite?`<button class="btn sm" type="button" data-act="exp-lot" data-id="${l.id}">+ Masraf</button>`:""}</div><div class="panel rows">${expRows(c.exps)||`<div class="empty">Alıma bağlı masraf yok. Satışa bağlı masraflar (Irak gümrüğü, TIR) satış ekranında görünür ve buradaki kâra dahildir.</div>`}</div></div>
     <details class="dmore"><summary>İşlem notları</summary><div class="log">${log||"Kayıt yok"}</div></details>
     ${byline(l,"lots")}`;
-  const canSevk=canWrite&&db&&l.status==="depoda"&&!isIrakDest(l)&&!(l.sevk||[]).length&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
+  const canSevk=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&!isIrakDest(l)&&!(l.sevk||[]).length&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
   const foot=canWrite?`<button class="btn" type="button" data-act="edit-lot" data-id="${l.id}">Düzenle</button>${canSevk?`<button class="btn" type="button" data-act="sevk-new" data-id="${l.id}">→ Irak'a gönder</button>`:""}<span class="sp"></span><button class="btn danger" type="button" data-act="del" data-col="lots" data-id="${l.id}">Sil</button>`:"";
   return {title:esc(l.code||"Alım"),body,foot};
 }
@@ -1018,7 +1028,7 @@ function sMfa(top){
 }
 /* ---------- değişiklik geçmişi ve geri alma ---------- */
 const COLN = {isler:"Elden iş",lots:"Alım",sales:"Satış",pays:"Ödeme / tahsilat",exps:"Masraf",kap:"Kapama",parties:"Rehber",products:"Ürün",trf:"Transfer",lists:"Liste",firms:"Firma"};
-const FLD = {date:"Tarih",amount:"Tutar",cur:"Para birimi",kur:"Kur",note:"Not",kind:"Açıklama",bank:"Hesap",method:"Yöntem",partyId:"Firma / kişi",customerId:"Müşteri",supplierId:"Tedarikçi",firmId:"Firma",items:"Kalemler",status:"Aşama",real:"Satıldı girişleri",ret:"İade / kayıp",ins:"Resmi havaleler",out:"Elden giden",outAcc:"Çıkan hesap",adj:"Fire / düzeltme",sevk:"Irak sevkleri",cred:"Tedarikçi iade / indirim",docs:"Belgeler",market:"Pazar",docNo:"Belge no",dueDate:"Vade",payDue:"Ödeme vadesi",eta:"Tahmini varış",arriveDate:"Varış",loadDate:"Yükleme",orderDate:"Sipariş",cat:"Masraf türü",payee:"Kime",paidBy:"Kim ödedi",saleId:"Bağlı satış",lotId:"Bağlı alım",ortak:"Ortaklık",cRate:"Çarşı kuru",bRate:"Banka kuru",done:"Tamamlandı",realLater:"Konsinye",dest:"Varış yeri",transport:"Taşıma",carrier:"Gemi firması",trucker:"Nakliye",plates:"Plaka",cntNos:"Konteyner no",cnt:"Konteyner sayısı",bl:"Konşimento",booking:"Booking",origin:"Menşe",incoterm:"Teslim",payTerms:"Ödeme şekli",plate:"Plaka",priceUnit:"Fiyat birimi",statusDates:"Aşama tarihleri",name:"Ad",models:"Modeller",code:"Kod",invoiceNo:"Fatura no",cmr:"CMR",phone:"Telefon",email:"E-posta",person:"İlgili kişi",address:"Adres",country:"Ülke",from:"Çıkan hesap",to:"Giren hesap",in:"Giren tutar",ciNo:"Fatura no",pfNo:"Proforma no",party:"Firma / kişi",customer:"Müşteri",supplier:"Tedarikçi"};
+const FLD = {date:"Tarih",amount:"Tutar",cur:"Para birimi",kur:"Kur",note:"Not",kind:"Açıklama",bank:"Hesap",method:"Yöntem",partyId:"Firma / kişi",customerId:"Müşteri",supplierId:"Tedarikçi",firmId:"Firma",items:"Kalemler",status:"Aşama",loads:"Yüklemeler",real:"Satıldı girişleri",ret:"İade / kayıp",ins:"Resmi havaleler",out:"Elden giden",outAcc:"Çıkan hesap",adj:"Fire / düzeltme",sevk:"Irak sevkleri",cred:"Tedarikçi iade / indirim",docs:"Belgeler",market:"Pazar",docNo:"Belge no",dueDate:"Vade",payDue:"Ödeme vadesi",eta:"Tahmini varış",arriveDate:"Varış",loadDate:"Yükleme",orderDate:"Sipariş",cat:"Masraf türü",payee:"Kime",paidBy:"Kim ödedi",saleId:"Bağlı satış",lotId:"Bağlı alım",ortak:"Ortaklık",cRate:"Çarşı kuru",bRate:"Banka kuru",done:"Tamamlandı",realLater:"Konsinye",dest:"Varış yeri",transport:"Taşıma",carrier:"Gemi firması",trucker:"Nakliye",plates:"Plaka",cntNos:"Konteyner no",cnt:"Konteyner sayısı",bl:"Konşimento",booking:"Booking",origin:"Menşe",incoterm:"Teslim",payTerms:"Ödeme şekli",plate:"Plaka",priceUnit:"Fiyat birimi",statusDates:"Aşama tarihleri",name:"Ad",models:"Modeller",code:"Kod",invoiceNo:"Fatura no",cmr:"CMR",phone:"Telefon",email:"E-posta",person:"İlgili kişi",address:"Adres",country:"Ülke",from:"Çıkan hesap",to:"Giren hesap",in:"Giren tutar",ciNo:"Fatura no",pfNo:"Proforma no",party:"Firma / kişi",customer:"Müşteri",supplier:"Tedarikçi"};
 const HIDE_F = new Set(["_v","updatedAt","updatedBy","createdAt","createdBy","log","ornek"]);
 const hv = (k,v) => { if(v==null||v==="") return "—"; if(typeof v==="boolean") return v?"evet":"hayır"; if(typeof v==="number") return nf2.format(v);
   if(["partyId","customerId","supplierId"].includes(k)) return esc(partyName(v)); if(k==="firmId") return esc(firmName(v)); if(k==="status") return esc(ST[STI[v]]?.t||v);
@@ -1302,7 +1312,8 @@ function stockOptions(v,curSale){
     if(!(left>0.0001) && !chosen.has(ref)) continue;
     if(ci.lot.status==="kapandi" && !chosen.has(ref)) continue;
     const g=itemProd(ci.it); if(!groups.has(g)) groups.set(g,[]);
-    const where = loc ? "IRAK DEPOSU" : STI[ci.lot.status]<4 ? ST[STI[ci.lot.status]].s : isIrakDest(ci.lot) ? "IRAK DEPOSU" : (ci.irakIn ? "Mersin SB" : "");
+    const sp=hasLoads(ci.lot)&&!loc?CALC.itemSplit(ci):null;
+    const where = loc ? "IRAK DEPOSU" : sp ? [sp.dep>0.5?`${isIrakDest(ci.lot)?"Irak deposunda":"Mersin'de"} ${nf0.format(sp.dep)}`:"",sp.yol>0.5?`yolda ${nf0.format(sp.yol)}`:"",sp.ord>0.5?`yüklenmedi ${nf0.format(sp.ord)}`:""].filter(Boolean).join(", ") : STI[ci.lot.status]<4 ? ST[STI[ci.lot.status]].s : isIrakDest(ci.lot) ? "IRAK DEPOSU" : (ci.irakIn ? "Mersin SB" : "");
     groups.get(g).push([ref,`${ci.it.model||"model yok"} · ${ci.lot.code} · ${nf0.format(Math.max(0,left))} kg kaldı · ${ci.lot.ortak?.on?"ORTAK":firmName(ci.lot.firmId)}${where?" · "+where:""}`]);
   }
   return [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0],"tr"));
@@ -1515,23 +1526,108 @@ function stepTo(id,k,ok){
     return toast("Bu alımdan satış, sevk ya da fire kaydı var; aşaması depodan geriye alınamaz.");
   if(k==="kapandi"&&!ok){ const left=sum(l.items,it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci?Math.max(0,itemStock(ci)):0; });
     if(left>0.5) return openSheet({type:"ask",id,k}); }
+  if(hasLoads(l)&&k!=="kapandi"&&l.status!=="kapandi"&&(STI[k]>=STI.yuklendi||restKg(l)<=0.5)){
+    if(k==="yuklendi"&&restKg(l)>0.5) return loadForm(id,null);
+    return toast("Bu alım parça parça yükleniyor: her yüklemeyi aşağıdaki “Yüklemeler” bölümünden ayrı işaretle.");
+  }
   if(STI[k]<STI[l.status]) return setStatus(id,k);
   if(k==="onodeme") return payForm(null,{dir:"out",lotId:id,kind:"Ön ödeme",title:"Ön ödeme ne kadar?"});
   const F={
-    yuklendi:{title:"Yüklendi",fields:[DEST_SEG,TRANSPORT_SEG,{k:"loadDate",label:"Yükleme tarihi",type:"date",half:true,def:today(),hint:" "},{k:"carrier",label:"Gemi firması",half:true,list:()=>uniq([...lists("carriers"),...S.lots.map(z=>z.carrier)]),showIf:x=>!isTir(x)},{k:"cnt",label:"Konteyner sayısı",type:"num",half:true,showIf:x=>!isTir(x)},{k:"cntNos",type:"list",label:"Konteyner no",addLabel:"Konteyner ekle",ph:"MSCU1234567",showIf:x=>!isTir(x)},{k:"bl",label:"Konşimento (B/L) no",half:true,showIf:x=>!isTir(x)},{k:"booking",label:"Booking no",half:true,showIf:x=>!isTir(x)},...tirFields(),{k:"eta",label:"Tahmini varış",type:"date",half:true},{k:"files",type:"files",label:"Konşimento / CMR / packing list",hint:"İsteğe bağlı."}],docKind:l.transport==="tir"?"CMR / taşıma belgesi":"Konşimento (B/L)"},
+    yuklendi:{title:"Yüklendi",fields:[{k:"part",label:"Ne kadarı yüklendi?",type:"seg",options:[["all","Hepsi"],["part","Bir kısmı (kalanı sonra)"]]},...ldKgFields(l,null,x=>x.part==="part"),DEST_SEG,...shipFields(l),{k:"files",type:"files",label:"Konşimento / CMR / packing list",hint:"İsteğe bağlı."}],docKind:l.transport==="tir"?"CMR / taşıma belgesi":"Konşimento (B/L)"},
     yolda:{title:"Yolda",fields:[{k:"loadDate",label:"Yükleme tarihi",type:"date",half:true},{k:"eta",label:isIrakDest(l)?"Tahmini Irak deposu varışı (biliyorsan)":"Tahmini Mersin varışı (biliyorsan)",type:"date",half:true,hint:" "},l.transport==="tir"?{k:"trucker",label:"Nakliye firması",list:()=>uniq(S.lots.map(z=>z.trucker))}:{k:"carrier",label:"Gemi firması",list:()=>uniq([...lists("carriers"),...S.lots.map(z=>z.carrier)])}]},
     depoda:{title:isIrakDest(l)?"Irak deposuna geldi":"Mersin Serbest Bölge'ye geldi",fields:[{k:"arriveDate",label:"Varış tarihi",type:"date",def:today()}]},
   }[k];
   if(!F) return setStatus(id,k);
-  const v={dest:l.dest||"mersin",transport:l.transport||"gemi",trucker:l.trucker||"",cmr:l.cmr||"",plates:(l.plates||[]).length?l.plates:[""],loadDate:l.loadDate||(k==="yuklendi"?today():""),carrier:l.carrier||"",cnt:l.cnt||"",cntNos:cntList(l).length?cntList(l):[""],bl:l.bl||"",booking:l.booking||"",eta:l.eta||"",arriveDate:l.arriveDate||(k==="depoda"?today():"")};
+  const v={part:"all",dest:l.dest||"mersin",transport:l.transport||"gemi",trucker:l.trucker||"",cmr:l.cmr||"",plates:(l.plates||[]).length?l.plates:[""],loadDate:l.loadDate||(k==="yuklendi"?today():""),carrier:l.carrier||"",cnt:l.cnt||"",cntNos:cntList(l).length?cntList(l):[""],bl:l.bl||"",booking:l.booking||"",eta:l.eta||"",arriveDate:l.arriveDate||(k==="depoda"?today():"")};
   openForm({title:`${l.code} · ${F.title}`,values:v,fields:F.fields,docTarget:{col:"lots",id},docKind:F.docKind,
     onChange:(x,f)=>{ syncCntRows(f,x.cnt); etaHint(f,{transport:x.transport||l.transport,dest:x.dest||l.dest,loadDate:x.loadDate||l.loadDate},l.origin,l.id); },
     onSave: async x=>{
+      if(k==="yuklendi"&&x.part==="part"){ const nl=ldFromForm(l,{...x,status:"yuklendi",eta:x.eta||""},null); if(typeof nl==="string") return nl;
+        if(ldKg(nl)>=sum(l.items,it=>+it.kg||0)-0.5) return "Yazdığın miktar alımın tamamı; “Hepsi”ni seç.";
+        return putLoad(l,nl,null,false,x.dest&&x.dest!==l.dest?{dest:x.dest}:null); }
       const upd={status:k,statusDates:{...(l.statusDates||{}),[k]:x.loadDate&&k==="yuklendi"?x.loadDate:x.arriveDate&&k==="depoda"?x.arriveDate:today()},log:logOp(`Aşama: ${ST[STI[l.status]].t} → ${ST[STI[k]].t}`),updatedAt:new Date().toISOString(),updatedBy:me||null};
-      for(const f of F.fields){ if(!f.k||f.type==="files") continue; let val=x[f.k]; if(f.k==="cntNos"||f.k==="plates") val=(val||[]).map(z=>z.trim().toUpperCase()).filter(Boolean); if(f.k==="bl"||f.k==="booking"||f.k==="cmr") val=(val||"").toUpperCase(); if(val!==undefined&&val!==null&&f.k!=="cnt") upd[f.k]=val; }
+      for(const f of F.fields){ if(!f.k||f.type==="files"||f.k==="part"||f.k.startsWith("kg_")) continue; let val=x[f.k]; if(f.k==="cntNos"||f.k==="plates") val=(val||[]).map(z=>z.trim().toUpperCase()).filter(Boolean); if(f.k==="bl"||f.k==="booking"||f.k==="cmr") val=(val||"").toUpperCase(); if(val!==undefined&&val!==null&&f.k!=="cnt") upd[f.k]=val; }
       if(F.fields.some(f=>f.k==="cnt")) upd.cnt=Math.max((upd.cntNos||[]).length,+x.cnt||0);
       await db.doc("lots/"+id).update(upd);
     }});
+}
+/* --- kısmi yükleme: alımın bir kısmı şimdi, kalanı sonra yüklenir; her yüklemenin kendi aşaması, taşıması ve varışı olur (l.loads) --- */
+const hasLoads = l => (l?.loads||[]).length>0;
+const ldKg = ld => sum(Object.values(ld?.kg||{}),x=>+x||0);
+const restKg = l => sum(Object.values(CALC.lotRest(l)),x=>x);
+const lotDepKg = l => sum(l.items,it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci?CALC.itemSplit(ci).dep:0; });
+const LD_ST = [["yuklendi","Yüklendi"],["yolda","Yolda"],["depoda","Geldi"]];
+const ldStName = (l,k) => k==="depoda" ? (isIrakDest(l)?"Irak deposuna geldi":"Mersin'e geldi") : k==="yolda"?"Yolda":"Yüklendi";
+const legKgTxt = (l,kg) => l.items.filter(it=>(+kg[it.k]||0)>0.5).map(it=>`${esc(itemLabel(it))} <b>${nf0.format(+kg[it.k])} kg</b>`).join(" · ");
+const legName = g => g.rest ? "Henüz yüklenmedi" : `${g.n}. yükleme`;
+/* yükleme formunun taşıma alanları (tam yükleme formuyla aynı) */
+const shipFields = l => [TRANSPORT_SEG,{k:"loadDate",label:"Yükleme tarihi",type:"date",half:true,def:today(),hint:" "},{k:"carrier",label:"Gemi firması",half:true,list:()=>uniq([...lists("carriers"),...S.lots.map(z=>z.carrier)]),showIf:x=>!isTir(x)},{k:"cnt",label:"Konteyner sayısı",type:"num",half:true,showIf:x=>!isTir(x)},{k:"cntNos",type:"list",label:"Konteyner no",addLabel:"Konteyner ekle",ph:"MSCU1234567",showIf:x=>!isTir(x)},{k:"bl",label:"Konşimento (B/L) no",half:true,showIf:x=>!isTir(x)},{k:"booking",label:"Booking no",half:true,showIf:x=>!isTir(x)},...tirFields(),{k:"eta",label:isIrakDest(l)?"Tahmini Irak deposu varışı":"Tahmini varış",type:"date",half:true,showIf:x=>x.status!=="depoda"}];
+const ldKgFields = (l,ld,showIf) => { const rest=CALC.lotRest(l);
+  return l.items.map(it=>{ const max=(rest[it.k]||0)+(ld?+(ld.kg||{})[it.k]||0:0); return {k:"kg_"+it.k,label:`${itemLabel(it)} · yüklenen kg`,type:"num",half:l.items.length>1,hint:`${ld?"en fazla":"yüklenmeyen"} ${nf0.format(max)} kg`,showIf}; }); };
+/* formdan yükleme kaydı; hata varsa metin döner */
+function ldFromForm(l,x,ld){
+  const rest=CALC.lotRest(l), kg={}; let tot=0;
+  for(const it of l.items){ const v=+x["kg_"+it.k]||0; if(v<0||Number.isNaN(v)) return `${itemLabel(it)}: miktar geçersiz.`;
+    const max=(rest[it.k]||0)+(ld?+(ld.kg||{})[it.k]||0:0); if(v>max+0.5) return `${itemLabel(it)}: en fazla ${nf0.format(max)} kg yüklenebilir (alımın yüklenmemiş kısmı).`; if(v>0){ kg[it.k]=v; tot+=v; } }
+  if(tot<=0) return "Yüklenen kg'yi yaz.";
+  const st=x.status||"yuklendi"; if(!x.loadDate) return "Yükleme tarihini yaz."; if(st==="depoda"&&!x.arriveDate) return "Varış tarihini yaz.";
+  const tr=x.transport==="tir"?"tir":"gemi", up=z=>String(z||"").trim().toUpperCase(), cn=(x.cntNos||[]).map(up).filter(Boolean);
+  const sd={...(ld?.statusDates||{})}; sd.yuklendi=x.loadDate; if(st!=="yuklendi"&&!sd[st]) sd[st]=st==="depoda"?x.arriveDate:today(); if(st==="depoda") sd.depoda=x.arriveDate;
+  return {id:ld?.id||"ld"+Date.now().toString(36),kg,status:st,transport:tr,loadDate:x.loadDate,eta:st==="depoda"?"":(x.eta||""),arriveDate:st==="depoda"?x.arriveDate:"",
+    ...(tr==="gemi"?{carrier:(x.carrier||"").trim(),cnt:Math.max(cn.length,+x.cnt||0),cntNos:cn,bl:up(x.bl),booking:up(x.booking)}:{trucker:(x.trucker||"").trim(),cmr:up(x.cmr),plates:(x.plates||[]).map(up).filter(Boolean)}),
+    note:x.note||"",statusDates:sd,at:ld?.at||new Date().toISOString(),by:ld?.by||me||null};
+}
+/* yükleme ekle / değiştir / sil: alımın genel aşaması en geride kalan parçaya göre yeniden hesaplanır */
+async function putLoad(l,nl,old,del,extra){
+  const loads=(l.loads||[]).filter(z=>z.id!==(old||nl).id); if(!del) loads.push(nl); // yalnız aşamayı hesaplamak için; yazılan işlem aşağıda
+  const pre=STI[l.status]<STI.yuklendi?l.status:l.statusDates?.onodeme?"onodeme":"siparis";
+  const st=l.status==="kapandi"?"kapandi":loads.length?CALC.loadsStatus({...l,loads}):pre;
+  const kgT=nf0.format(ldKg(nl||old));
+  const upd={loads:del?OP.pull("id",old.id):old?{...OP.pull("id",old.id),...OP.push(nl)}:OP.push(nl),
+    log:logOp(del?`Yükleme silindi (${kgT} kg)`:old?`Yükleme: ${kgT} kg · ${ldStName(l,nl.status)}`:`Kısmi yükleme: ${kgT} kg ${ldStName(l,nl.status).toLowerCase()}`),updatedAt:new Date().toISOString(),updatedBy:me||null};
+  if(extra) Object.assign(upd,extra);
+  if(st!==l.status){ upd.status=st; const arr=loads.map(z=>z.arriveDate).filter(Boolean).sort().pop(); upd.statusDates={...(l.statusDates||{}),[st]:st==="depoda"&&arr?arr:today()}; if(st==="depoda"&&arr) upd.arriveDate=arr; }
+  await db.doc("lots/"+l.id).update(upd);
+}
+function loadForm(lotId,ldId){
+  const l=lotById(lotId); if(!l) return; const ld=ldId?(l.loads||[]).find(z=>z.id===ldId):null; if(ldId&&!ld) return;
+  const rest=CALC.lotRest(l);
+  const v={status:ld?.status||"yuklendi",transport:ld?.transport||l.transport||"gemi",loadDate:ld?.loadDate||today(),carrier:ld?.carrier??l.carrier??"",cnt:ld?.cnt||"",cntNos:(ld?.cntNos||[]).length?ld.cntNos:[""],bl:ld?.bl||"",booking:ld?.booking||"",
+    trucker:ld?.trucker??l.trucker??"",cmr:ld?.cmr||"",plates:(ld?.plates||[]).length?ld.plates:[""],eta:ld?.eta||"",arriveDate:ld?.arriveDate||today(),note:ld?.note||""};
+  for(const it of l.items) v["kg_"+it.k]=ld?(+(ld.kg||{})[it.k]||null):(rest[it.k]>0.5?Math.round(rest[it.k]*1000)/1000:null);
+  openForm({title:`${l.code} · ${ld?"Yüklemeyi düzenle":"Yeni yükleme"}`,values:v,docTarget:{col:"lots",id:lotId},docKind:"Konşimento (B/L)",fields:[
+    ...(ld?[]:[{k:"n1",type:"note",text:"Bu partide yüklenen miktarı yaz. Kalanı daha sonra <b>+ Kalanı yükle</b> ile ayrı bir yükleme olarak girersin; her yüklemenin varışı ayrı takip edilir."}]),
+    ...ldKgFields(l,ld),
+    {k:"status",label:"Durumu",type:"seg",options:LD_ST.map(([k,t])=>[k,k==="depoda"?ldStName(l,k):t])},
+    ...shipFields(l),
+    {k:"arriveDate",label:"Varış tarihi",type:"date",half:true,showIf:x=>x.status==="depoda"},
+    {k:"note",label:"Not"},
+    {k:"files",type:"files",label:"Konşimento / CMR / packing list",hint:"İsteğe bağlı."}],
+    onChange:(x,f)=>{ syncCntRows(f,x.cnt); etaHint(f,{transport:x.transport,dest:l.dest,loadDate:x.loadDate},l.origin,l.id+"#"+(ld?.id||"yeni")); },
+    onSave:async x=>{ const nl=ldFromForm(l,x,ld); if(typeof nl==="string") return nl; await putLoad(l,nl,ld); },
+    onDelete:ld?async()=>{ await putLoad(l,null,ld,true); }:null});
+}
+/* yüklemeyi bir sonraki aşamaya al: yolda → hemen; geldi → varış tarihi sorulur */
+function loadStep(lotId,ldId,k){
+  const l=lotById(lotId), ld=(l?.loads||[]).find(z=>z.id===ldId); if(!ld) return;
+  if(k==="yolda") return putLoad(l,{...ld,status:"yolda",statusDates:{...(ld.statusDates||{}),yolda:today()}},ld).then(()=>toast("Yolda olarak işaretlendi"),e=>toast(dbErr(e)));
+  openForm({title:`${l.code} · ${ldKg(ld)?nf0.format(ldKg(ld))+" kg ":""}${ldStName(l,"depoda").toLowerCase()}`,values:{arriveDate:today()},fields:[{k:"arriveDate",label:"Varış tarihi",type:"date",req:true}],
+    onSave:async x=>{ if(!x.arriveDate) return "Varış tarihini yaz."; await putLoad(l,{...ld,status:"depoda",arriveDate:x.arriveDate,eta:"",statusDates:{...(ld.statusDates||{}),depoda:x.arriveDate}},ld); }});
+}
+function loadsSec(l){
+  if(!hasLoads(l)) return "";
+  const gs=CALC.legsOf(l), rk=restKg(l), w=canWrite&&db&&l.status!=="kapandi";
+  const rows=gs.map(g=>{ const ld=g.ld, E=C.eta.get(g.key), d=E?etaDays(E):null, o=STI[g.status];
+    const nums=ld?[...(ld.cntNos||[]),...(ld.plates||[])]:[];
+    const sub2=g.rest?(l.loadDate&&E?`planlanan yükleme ${fds(l.loadDate)} · varış ~${fd(E.date)}`:"yüklenince “+ Kalanı yükle” ile gir"):
+      o>=STI.depoda?`yüklendi ${fds(ld.loadDate)} → geldi ${fds(ld.arriveDate)} (${Math.max(0,Math.round((Date.parse(ld.arriveDate)-Date.parse(ld.loadDate))/864e5))} gün)`:
+      `yüklendi ${fds(ld.loadDate)}${E?` · varış <b>${E.auto?"~":""}${fd(E.date)}</b> · ${d<0?`<span style="color:var(--bad)">${-d} gün gecikti</span>`:d===0?"bugün":d+" gün kaldı"}`:" · varış tarihi yok"}`;
+    const btns=!w||g.rest?(w&&g.rest?`<button class="btn sm pri" type="button" data-act="load-new" data-id="${l.id}">+ Kalanı yükle</button>`:""):
+      `${o<STI.yolda?`<button class="btn sm" type="button" data-act="load-st" data-id="${l.id}" data-ld="${ld.id}" data-k="yolda">Yolda</button>`:""}${o<STI.depoda?`<button class="btn sm pri" type="button" data-act="load-st" data-id="${l.id}" data-ld="${ld.id}" data-k="depoda">Geldi</button>`:""}<button class="btn sm" type="button" data-act="load-edit" data-id="${l.id}" data-ld="${ld.id}">Düzenle</button>`;
+    return `<div class="row lline ldrow"><span class="typeic ${g.rest?"m":"tir"}">${g.rest?"KLN":isTir(g.src)?"TIR":"GEMİ"}</span><span class="main"><div class="t">${legName(g)} · <span style="color:var(--st-${g.status})">${g.rest?stS(l,g.status):ldStName(l,g.status)}</span></div>
+      <div class="sub">${legKgTxt(l,g.kg)}</div><div class="sub">${sub2}</div>${nums.length?`<div class="tb-nums">${nums.map(n=>`<button type="button" class="trk" data-trackcopy="${esc(n)}"><span class="mono">${esc(n)}</span></button>`).join("")}</div>`:""}${ld?.note?`<div class="sub muted">${esc(ld.note)}</div>`:""}
+      ${btns?`<div class="actbar">${btns}</div>`:""}</span></div>`; }).join("");
+  return `<div class="dsec"><div class="h"><h4>Yüklemeler</h4><span class="muted" style="font-size:13px">${nf0.format(sum(l.loads,ldKg))} kg yüklendi${rk>0.5?` · ${nf0.format(rk)} kg bekliyor`:""}</span></div><div class="panel rows">${rows}</div></div>`;
 }
 async function addModels(items){
   const add=new Map();
@@ -2520,10 +2616,9 @@ function vMalKimde(){
   const L=goodsByParty();
   // kendi depolarımız ve yoldaki mal (ortak alımlar hariç; onlar ortakta)
   const W={dep:{t:"Mersin SB (bizde)",c:"depoda",m:new Map(),v:0},irak:{t:"Irak deposu (bizde)",c:"irak",m:new Map(),v:0},yol:{t:"Yolda",c:"yolda",m:new Map(),v:0}};
-  for(const ci of C.item.values()){ const l=ci.lot; if(!inFirm(l)||l.ortak?.on||l.status==="kapandi"||STI[l.status]<2) continue;
+  for(const ci of C.item.values()){ const l=ci.lot; if(!inFirm(l)||l.ortak?.on||l.status==="kapandi") continue;
     const add=(w,kg,cost=landedOf(ci))=>{ if(kg<=0.5) return; const p=itemProd(ci.it); w.m.set(p,(w.m.get(p)||0)+kg); w.v+=kg*cost; };
-    const h=Math.max(0,hereLeft(ci)), i=Math.max(0,irakLeft(ci));
-    if(l.status==="depoda"){ add(isIrakDest(l)?W.irak:W.dep,h); add(W.irak,i,CALC.landedIrakOf(ci)); } else add(W.yol,h+i); }
+    const i=Math.max(0,irakLeft(ci)), sp=CALC.itemSplit(ci); add(isIrakDest(l)?W.irak:W.dep,sp.dep); add(W.irak,i,CALC.landedIrakOf(ci)); add(W.yol,sp.yol); }
   const wcard=w=>`<div class="panel pcard" data-view="urunler" role="button" tabindex="0"><div class="prod-h"><h3>${w.t}</h3><span class="muted fin">${usdf(w.v)} mal</span><span class="chev" aria-hidden="true">›</span></div><div class="rschips">${[...w.m].map(([p,kg])=>`<span class="stk" style="--c:var(--st-${w.c})"><i></i>${esc(p)} <b>${nf0.format(kg)}</b> kg</span>`).join("")}</div></div>`;
   const ws=[W.dep,W.irak,W.yol].filter(w=>w.m.size);
   let h=ws.length?`<h3 class="acch">Bizde</h3>${ws.map(wcard).join("")}`:"";
@@ -2546,8 +2641,8 @@ function position(){
   for(const ci of C.item.values()){ const l=ci.lot; if(!inFirm(l)||l.status==="kapandi") continue; const c=landedOf(ci), stock=Math.max(0,itemStock(ci));
     st.kons+=Math.max(0,ci.konsKg)*c;
     if(l.ortak?.on){ st.ortak+=stock*c; continue; }
-    if(STI[l.status]<STI.yuklendi) st.ord+=stock*c; else if(l.status!=="depoda") st.yol+=stock*c;
-    else { const ir=isIrakDest(l)?stock:Math.max(0,irakLeft(ci)); st.irak+=ir*(isIrakDest(l)?c:CALC.landedIrakOf(ci)); st.dep+=(stock-ir)*c; } }
+    const sp=CALC.itemSplit(ci), ir=Math.max(0,irakLeft(ci)); st.ord+=sp.ord*c; st.yol+=sp.yol*c;
+    if(isIrakDest(l)) st.irak+=sp.dep*c; else { st.irak+=ir*CALC.landedIrakOf(ci); st.dep+=sp.dep*c; } }
   const PB=cariData(); const pos=a=>sum(a,r=>Math.max(0,r.a-r.p)), neg=a=>sum(a,r=>Math.max(0,r.p-r.a));
   const kapWait=sum(S.kap.filter(k=>inFirm(k)),k=>{ const kc=CALC.kapCalc(k); return kc.wait?Math.max(0,kc.out-kc.inn):0; });
   const kur=kurFor(today())?.rate||0; let cash=0, tlNoKur=0;
@@ -2893,7 +2988,7 @@ function svExpLine(l,sv){ const xs=S.exps.filter(x=>x.lotId===l.id&&x.sevkId===s
   return `<div class="sub">${xs.map(x=>`<button type="button" class="linkbtn" data-exp="${x.id}">${esc(x.cat||"Masraf")} ${moneyf(+x.amount||0,x.cur)}</button>`).join(", ")}<span class="fin"> · kg başına $${nf4.format(kg?tot/kg:0)}</span></div>`; }
 function sevkSec(l){
   if(isIrakDest(l)) return "";
-  const svs=l.sevk||[]; const canSend=canWrite&&db&&l.status==="depoda"&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
+  const svs=l.sevk||[]; const canSend=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
   if(!svs.length) return "";
   const lab=ik=>{ const it=l.items.find(x=>x.k===ik); return it?itemLabel(it):"?"; };
   return `<div class="dsec"><div class="h"><h4>Irak deposuna sevk</h4>${canSend?`<button class="btn sm pri" type="button" data-act="sevk-new" data-id="${l.id}">→ Irak'a gönder</button>`:""}</div>
@@ -3153,7 +3248,7 @@ document.addEventListener("click",e=>{
       "edit-lot":()=>lotForm(lotById(d.id)), "edit-sale":()=>saleForm(saleById(d.id)), "edit-pay":()=>{ const p=S.pays.find(p=>p.id===d.id); if(p&&p.dir==="out"&&p.saleId&&saleById(p.saleId)) return buyerPayForm(p.saleId,p); if(p&&isSupRefund(p)) return refundEditForm(p); return payForm(p); }, "edit-exp":()=>expForm(S.exps.find(x=>x.id===d.id)),
       "pay-lot":()=>payForm(null,{dir:"out",lotId:d.id,kind:LC(lotById(d.id)).paid>0?"Bakiye":"Ön ödeme"}),
       "pay-ortak":()=>payForm(null,{dir:"in",target:"l:"+d.id,kind:"Ortak hesap havalesi"}),
-      "sale-lot":()=>saleForm(null,d.id), "sevk-new":()=>sevkForm(d.id), "adj-new":()=>adjForm(d.id), "kap-new":()=>kapForm(d.sale?{saleId:d.sale}:{lotId:d.lot}), "kap-in":()=>kapInForm(d.id), "mut-new":()=>mutForm(d.id,d.dir), "ret-new":()=>retForm(d.id), "cred-new":()=>credForm(d.id), "kap-edit":()=>kapForm({id:d.id}), "real-new":()=>realForm(d.id), "buyer-pay":()=>buyerPayForm(d.id), "buyer-exp":()=>{ const s=saleById(d.id); return expForm(null,{link:"sale",saleId:d.id,paidByA:"alici",cat:"Irak gümrüğü",firmId:s?.firmId}); }, "bal-new":()=>balForm(d.k), "trf-new":()=>trfForm(d.k), "sevk-exp":()=>expForm(null,{link:"lot",lotId:d.id,sevkId:d.sv||"",cat:"TIR navlunu (Irak sevki)"}), "pay-sale":()=>payForm(null,{dir:"in",target:"s:"+d.id,kind:"Tahsilat"}),
+      "sale-lot":()=>saleForm(null,d.id), "load-new":()=>loadForm(d.id,null), "load-edit":()=>loadForm(d.id,d.ld), "load-st":()=>loadStep(d.id,d.ld,d.k), "sevk-new":()=>sevkForm(d.id), "adj-new":()=>adjForm(d.id), "kap-new":()=>kapForm(d.sale?{saleId:d.sale}:{lotId:d.lot}), "kap-in":()=>kapInForm(d.id), "mut-new":()=>mutForm(d.id,d.dir), "ret-new":()=>retForm(d.id), "cred-new":()=>credForm(d.id), "kap-edit":()=>kapForm({id:d.id}), "real-new":()=>realForm(d.id), "buyer-pay":()=>buyerPayForm(d.id), "buyer-exp":()=>{ const s=saleById(d.id); return expForm(null,{link:"sale",saleId:d.id,paidByA:"alici",cat:"Irak gümrüğü",firmId:s?.firmId}); }, "bal-new":()=>balForm(d.k), "trf-new":()=>trfForm(d.k), "sevk-exp":()=>expForm(null,{link:"lot",lotId:d.id,sevkId:d.sv||"",cat:"TIR navlunu (Irak sevki)"}), "pay-sale":()=>payForm(null,{dir:"in",target:"s:"+d.id,kind:"Tahsilat"}),
       "pay-party":()=>{ const id=d.pk.startsWith("i:")?d.pk.slice(2):""; return payForm(null,d.dir==="out"?{dir:"out",supId:id,kind:"Ödeme"}:{dir:"in",cusId:id,kind:"Tahsilat"}); },
       "exp-lot":()=>expForm(null,{link:"lot",lotId:d.id,cat:"Gümrük müşaviri"}),
       "exp-ortak":()=>expForm(null,{link:"lot",lotId:d.id,paidBy:"ortak",cat:"Irak gümrüğü"}),

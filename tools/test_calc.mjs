@@ -213,6 +213,30 @@ T("satış sevkiyatı tahmini teslim: elle > geçmiş > varsayılan", () => {
   s.ship.status = "teslim"; assert.equal(CALC.saleEtaOf(D, s), null);
 });
 
+T("kısmi yükleme: 400 ton alım, 200 ton yüklendi → stok aşamaya göre bölünür, her parçanın ayrı varışı", () => {
+  const D = base(); D.settings = {};
+  const l = { id: "kc", code: "A26-099", firmId: "a", status: "onodeme", origin: "Şili", transport: "gemi", dest: "mersin", items: [{ k: "1", productId: "ceviz", kg: 400000, ppk: 3, price: 3 }] };
+  D.lots.push(l);
+  let R = CALC.compute(D), ci = R.item.get("kc|1"); let b = CALC.itemSplit(ci);
+  assert.deepEqual([b.ord, b.yol, b.dep], [400000, 0, 0], "yükleme yokken hepsi siparişte");
+  l.loads = [{ id: "y1", kg: { 1: 200000 }, status: "yuklendi", loadDate: "2026-12-01", transport: "gemi" }];
+  R = CALC.compute(D); ci = R.item.get("kc|1"); b = CALC.itemSplit(ci);
+  assert.deepEqual([b.ord, b.yol, b.dep], [200000, 200000, 0], "yarısı yolda, yarısı siparişte");
+  assert.equal(CALC.loadsStatus(l), "onodeme", "kalan yüklenmediği için alım genel olarak ön ödemede");
+  const g = CALC.legsOf(l); assert.equal(g.length, 2); assert.equal(g[1].rest, true); assert.equal(g[1].kg["1"], 200000);
+  assert.equal(R.eta.get("kc#y1").date, "2027-01-12", "Şili gemi 42 gün"); assert.equal(R.eta.get("kc").date, "2027-01-12");
+  l.loads[0].status = "depoda"; l.loads[0].arriveDate = "2027-01-10";
+  l.loads.push({ id: "y2", kg: { 1: 200000 }, status: "yolda", loadDate: "2027-01-05", transport: "gemi" });
+  D.sales.push({ id: "ks", firmId: "a", date: "2027-01-11", customer: "X", market: "irak", cur: "USD", items: [{ lotId: "kc", ik: "1", kg: 50000, price: 4, ppk: 4 }] });
+  R = CALC.compute(D); ci = R.item.get("kc|1"); b = CALC.itemSplit(ci);
+  assert.deepEqual([b.ord, b.yol, b.dep], [0, 200000, 150000], "satış gelen maldan düşer");
+  assert.equal(CALC.loadsStatus(l), "yolda"); assert.ok(!R.eta.has("kc#y1"), "gelen parçanın varış tahmini yok");
+  assert.equal(CALC.transitDays(D, "Şili", "gemi", "mersin").basis, "varsayilan", "tek geçmiş yetmez");
+  l.loads[1].status = "depoda"; l.loads[1].arriveDate = "2027-02-14"; assert.equal(CALC.loadsStatus(l), "depoda");
+  const t = CALC.transitDays(D, "Şili", "gemi", "mersin"); assert.equal(t.basis, "gecmis"); assert.equal(t.days, 40, "parçaların gerçek süreleri (40 ve 40) öğrenilir");
+  invariants(D, CALC.compute(D), "kismi-yukleme");
+});
+
 T("Excel sayfaları = olaylar (Kâr hareketleri toplamı)", () => {
   const D = base(), R = CALC.compute(D);
   const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (it) => it.productId, stage: (l) => l.status });
