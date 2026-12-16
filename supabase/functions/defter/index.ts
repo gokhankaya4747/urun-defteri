@@ -39,8 +39,10 @@ Deno.serve(async (req) => {
     return json({ error: "bilinmeyen işlem" }, 400);
   } catch (e) {
     console.error(action, e);
-    const status = (e as { status?: number })?.status || 500;
-    return json({ error: (e as Error)?.message || String(e) }, status);
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    const st = (e as { status?: number })?.status || 0;
+    const msg = st === 429 || st === 529 ? "Yapay zekâ şu an yoğun; biraz sonra tekrar dene." : st === 413 || (st === 400 && /image|size|large/i.test(String((e as Error)?.message))) ? "Dosya çok büyük; daha küçük bir fotoğraf dene." : st ? "Yapay zekâ servisine ulaşılamadı; biraz sonra tekrar dene." : "Sunucuda bir hata oldu.";
+    return json({ error: msg }, st === 429 || st === 529 ? 503 : 502);
   }
 });
 
@@ -53,8 +55,20 @@ async function caller(req: Request) {
   const { data } = await admin.auth.getUser(tok);
   const email = data?.user?.email?.toLowerCase();
   if (!email) return null;
-  const { data: m } = await admin.from("members").select("email,role,name").ilike("email", email).maybeSingle();
+  // iki adımlı giriş açık kullanıcı: token aal2 olmalı (veritabanındaki my_role() ile aynı kural)
+  if ((data.user.factors || []).some((f: any) => f.status === "verified")) {
+    let aal = ""; try { aal = JSON.parse(atob(tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).aal || ""; } catch { /* */ }
+    if (aal !== "aal2") return null;
+  }
+  // ilike joker karakterlerini kaçır: e-posta birebir eşleşmeli
+  const { data: m } = await admin.from("members").select("email,role,name,gizle").ilike("email", email.replace(/[\\%_]/g, (c) => "\\" + c)).maybeSingle();
   return m ? { ...m, email } : null;
+}
+// kâr/rapor görebilen üye: sahip her zaman; personel (staff) ve 'kâr' ya da 'rapor' gizlenen kişi hayır
+const seesKar = (m: any) => m && (m.role === "owner" || (m.role !== "staff" && !(m.gizle || {}).kar && !(m.gizle || {}).rapor));
+async function memberMap() {
+  const { data } = await admin.from("members").select("email,role,gizle");
+  return new Map((data || []).map((m: any) => [String(m.email || "").toLowerCase(), m]));
 }
 async function getDoc(col: string, id: string) {
   const { data } = await admin.from("docs").select("data").eq("col", col).eq("id", id).maybeSingle();
@@ -151,7 +165,7 @@ const CALC = (() => {
     gemi: { "Şili": 42, "Arjantin": 40, "Brezilya": 35, "ABD": 32, "Vietnam": 38, "Hindistan": 25, "Çin": 35, "Fildişi Sahili": 28, "İran": 20, "Afganistan": 30, "Özbekistan": 30, "Türkiye": 3 },
     tir: { "İran": 6, "Türkiye": 4, "Afganistan": 14, "Özbekistan": 12, "Hindistan": 25, "Çin": 25 },
   };
-  const addDays = (d, n) => { const x = new Date(Date.parse(d + "T12:00:00Z") + Math.round(n) * 864e5); return x.toISOString().slice(0, 10); };
+  const addDays = (d, n) => { const t = Date.parse(String(d).slice(0, 10) + "T12:00:00Z"); if (!isFinite(t)) return ""; const x = new Date(t + Math.round(n) * 864e5); return x.toISOString().slice(0, 10); };
   const daysBetween = (a, b) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 864e5);
   const trKey = (l) => (l.transport === "tir" ? "tir" : "gemi");
   function transitDays(D, origin, tr, dest, exceptId) {
@@ -168,7 +182,8 @@ const CALC = (() => {
     if (l.eta) return { date: l.eta, auto: false };
     if (!l.loadDate || !l.origin) return null;
     const t = transitDays(D, l.origin, trKey(l), l.dest === "irak" ? "irak" : "mersin", l.id);
-    return t ? { date: addDays(l.loadDate, t.days), auto: true, ...t } : null;
+    const date = t ? addDays(l.loadDate, t.days) : "";
+    return date ? { date, auto: true, ...t } : null;
   }
   /* Kısmi yükleme: bir alım parça parça yüklenebilir (l.loads = [{id, kg:{kalemK: kg}, status yuklendi|yolda|depoda, loadDate, transport, eta, arriveDate, ...}]).
      "Bacak" = alımın yolculuğu ayrı izlenen parçası: yükleme yoksa alımın tamamı tek bacak (eski davranış); varsa her yükleme bir bacak,
@@ -179,7 +194,8 @@ const CALC = (() => {
   const loadsSorted = (l) => (l.loads || []).slice().sort((a, b) => String(a.loadDate || "9").localeCompare(String(b.loadDate || "9")) || String(a.id).localeCompare(String(b.id)));
   function legsOf(l) {
     if (!(l.loads || []).length) return [{ key: l.id, lot: l, ld: null, status: l.status, src: l, kg: Object.fromEntries((l.items || []).map((it) => [it.k, +it.kg || 0])) }];
-    const out = loadsSorted(l).map((ld, i) => ({ key: l.id + "#" + ld.id, lot: l, ld, n: i + 1, status: ld.status || "yuklendi", kg: { ...(ld.kg || {}) },
+    const ks = new Set((l.items || []).map((it) => it.k)), only = (m) => Object.fromEntries(Object.entries(m || {}).filter(([k]) => ks.has(k)));
+    const out = loadsSorted(l).map((ld, i) => ({ key: l.id + "#" + ld.id, lot: l, ld, n: i + 1, status: ld.status || "yuklendi", kg: only(ld.kg),
       src: { ...l, ...ld, id: l.id + "#" + ld.id, origin: l.origin, dest: l.dest, transport: ld.transport || l.transport, loadDate: ld.loadDate || "", eta: ld.eta || "", arriveDate: ld.arriveDate || "" } }));
     const rest = lotRest(l);
     if (sum(Object.values(rest), (x) => x) > 0.5) out.push({ key: l.id + "#rest", lot: l, ld: null, rest: true, kg: rest,
@@ -193,6 +209,7 @@ const CALC = (() => {
     const b = { ord: 0, yol: 0, dep: 0 }, k = ci.it.k;
     for (const g of legsOf(ci.lot)) { const o = LEG_ORD[g.status] ?? 0, v = +g.kg[k] || 0; if (o >= 4) b.dep += v; else if (o >= 2) b.yol += v; else b.ord += v; }
     const left = Math.max(0, hereLeft(ci)), kg = +ci.it.kg || 0;
+    let over = b.ord + b.yol + b.dep - kg; for (const z of ["ord", "yol", "dep"]) { if (over <= 0) break; const t = Math.min(over, b[z]); b[z] -= t; over -= t; }
     let used = Math.max(0, kg - left); for (const z of ["dep", "yol", "ord"]) { const t = Math.min(used, b[z]); b[z] -= t; used -= t; }
     if (left > kg) b.dep += left - kg; // sayım fazlası
     return b;
@@ -292,7 +309,7 @@ const CALC = (() => {
         if (ci) { ci.lostKg = (ci.lostKg || 0) + lost; for (const r of myRet.filter((r) => r.kind === "kayip")) ev({ kind: "lost", date: r.date, firm: s.firmId, saleId: s.id, li: i, lotId: ci.lot.id, ci, kg: +r.kg || 0, loss: (+r.kg || 0) * costAt(ci, ln.loc), share: shareOf(ci.lot), market: s.market });
           ci.consumed += consumed; ci.soldKg += soldKg; ci.konsKg += pend; if (ln.loc === "irak") ci.soldIrak += consumed; }
         pendKg += pend; rev += realAmt;
-        lines.push({ ln, i, ci, amtUSD: usd(realAmt, s.cur, s.kur), offUSD: usd(amt, s.cur, s.kur), realKg, soldKg, pend, iade, lost, consumed });
+        lines.push({ ln, i, ci, realAmt, amtUSD: usd(realAmt, s.cur, s.kur), offUSD: usd(amt, s.cur, s.kur), realKg, soldKg, pend, iade, lost, consumed });
       });
       const totUSD = usd(tot, s.cur, s.kur), revUSD = usd(rev, s.cur, s.kur);
       const ps = pays.filter((p) => p.dir === "in" && p.saleId === s.id), got = sum(ps, payUSD);
@@ -414,15 +431,16 @@ const CALC = (() => {
     const cust = (s) => H.party(s.customerId, s.customer), supp = (l) => H.party(l.supplierId, l.supplier);
     const MKT = { irak: "Irak", ic: "İç piyasa", diger: "İhracat" };
     const out = {};
-    out["Alımlar"] = lots.flatMap((l) => { const c = R.lot.get(l.id); return l.items.map((it) => { const ci = R.item.get(l.id + "|" + it.k);
+    // alım toplamı / ödenen / kâr gibi alım düzeyindeki rakamlar yalnız alımın ilk satırında (sütun toplanınca iki kez sayılmasın)
+    out["Alımlar"] = lots.flatMap((l) => { const c = R.lot.get(l.id); return l.items.map((it, ix) => { const ci = R.item.get(l.id + "|" + it.k), F = (v) => (ix ? "" : v);
       return { "Kod": l.code, "Firma": H.firm(l.firmId), "Ortak": l.ortak?.on ? `${H.party(l.ortak.partnerId)} %${l.ortak.share}` : "", "Tedarikçi": supp(l), "Menşe": l.origin || "", "Ürün": H.prod(it), "Model": it.model || "",
         "Alınan kg": +it.kg || 0, "Fiyat /kg": it.ppk, "Para birimi": l.cur, "Kur": l.cur === "TL" ? l.kur : "", "Satır tutarı": r2((+it.kg || 0) * (+it.ppk || 0)),
         "Satılan kg": ci ? r2(ci.soldKg) : 0, "Konsinyede kg": ci ? r2(ci.konsKg) : 0, "Fire kg": ci ? r2(ci.adjKg) : 0, "Tedarikçiye iade kg": ci ? r2(ci.supRetKg) : 0,
         "Kalan kg": ci ? r2(itemStock(ci)) : +it.kg || 0, "Irak'ta kalan kg": ci ? r2(Math.max(0, isIrakDest(l) ? itemStock(ci) : irakLeft(ci))) : 0,
         "Maliyet $/kg (masraflar dahil)": ci ? r4(landedOf(ci)) : "", "Irak'ta maliyet $/kg (sevk navlunu dahil)": ci && ci.sevkExp ? r4(landedIrakOf(ci)) : "", "Son maliyet $/kg (her şey dahil)": ci ? r4(ci.finalCost) : "",
         "Aşama": H.stage(l), "Varış yeri": isIrakDest(l) ? "Doğrudan Irak deposu" : "Mersin SB",
-        "Alım toplam USD": r2(c.costUSD), "İade / indirim USD": r2(c.cred), "Ödenen USD": r2(c.paid), "Kalan borç USD": r2(c.due),
-        "Alım kârı USD (satılan kısım)": r2(c.profit), "Bizim kâr payımız USD": l.ortak?.on ? r2(c.ourProfit) : r2(c.profit), "Ortaktan beklenen USD": l.ortak?.on ? r2(c.odue) : "",
+        "Alım toplam USD": F(r2(c.costUSD)), "İade / indirim USD": F(r2(c.cred)), "Ödenen USD": F(r2(c.paid)), "Kalan borç USD": F(r2(c.due)),
+        "Alım kârı USD (satılan kısım)": F(r2(c.profit)), "Bizim kâr payımız USD": F(l.ortak?.on ? r2(c.ourProfit) : r2(c.profit)), "Ortaktan beklenen USD": F(l.ortak?.on ? r2(c.odue) : ""),
         "Sipariş": l.orderDate || "", "Yükleme": (l.loads || []).length ? loadsSorted(l).map((ld) => `${ld.loadDate || "?"} ${sum(Object.values(ld.kg || {}), (x) => x)} kg${ld.arriveDate ? " (geldi " + ld.arriveDate + ")" : ""}`).join("; ") : l.loadDate || "", "Tahmini varış": R.eta?.get(l.id)?.date || l.eta || "", "Varış tahmini nasıl": R.eta?.get(l.id) ? (R.eta.get(l.id).auto ? `yükleme + ${R.eta.get(l.id).days} gün` : "elle girildi") : "", "Varış": l.arriveDate || "", "Taşıma": l.transport === "tir" ? "TIR" : "Gemi",
         "Gemi / nakliye firması": l.transport === "tir" ? l.trucker || "" : l.carrier || l.vessel || "", "Konteyner no": (Array.isArray(l.cntNos) ? l.cntNos : [l.cntNos]).filter(Boolean).join(", "),
         "Konşimento": l.bl || "", "Booking": l.booking || "", "TIR plakası": (l.plates || []).join(", "), "CMR": l.cmr || "", "Fatura no": l.invoiceNo || "", "Not": l.note || "" }; }); });
@@ -432,9 +450,9 @@ const CALC = (() => {
       const profit = g("rev") - g("cogs") - g("exp") + g("kur") - g("kes") - g("loss");
       return { "Tarih": s.date, "Firma": H.firm(s.firmId), "Müşteri": cust(s), "Pazar": MKT[s.market] || s.market || "", "Ortak alım": c.olot?.code || "", "Konsinye": s.realLater ? "Evet" : "",
         "Alım": ci?.lot.code || "", "Stok yeri": L.ln.loc === "irak" || isIrakDest(ci?.lot) ? "Irak deposu" : "Mersin SB", "Ürün": ci ? H.prod(ci.it) : "", "Model": ci?.it.model || "",
-        "Faturadaki kg": +L.ln.kg || 0, "Fatura fiyatı /kg": !s.realLater && +L.ln.invPpk > 0 ? +L.ln.invPpk : L.ln.ppk, "Gerçek fiyat /kg": s.realLater ? (L.soldKg ? r4(L.amtUSD / L.soldKg) : "") : L.ln.ppk, "Para birimi": s.cur, "Kur": s.cur === "TL" ? s.kur : "", "Fatura tutarı USD": r2(L.offUSD),
+        "Faturadaki kg": +L.ln.kg || 0, "Fatura fiyatı /kg": !s.realLater && +L.ln.invPpk > 0 ? +L.ln.invPpk : L.ln.ppk, "Gerçek fiyat /kg": s.realLater ? (L.soldKg ? r4(L.realAmt / L.soldKg) : "") : L.ln.ppk, "Para birimi": s.cur, "Kur": s.cur === "TL" ? s.kur : "", "Fatura tutarı USD": r2(L.offUSD),
         "Satılan kg": r2(L.soldKg), "İade kg": r2(L.iade), "Kayıp kg": r2(L.lost), "Konsinyede bekleyen kg": r2(L.pend), "Gerçek satış USD": r2(L.amtUSD),
-        "Malın maliyeti USD": r2(g("cogs")), "Satış masrafı payı USD": r2(g("exp")), "Kur farkı payı USD": r2(g("kur") - g("kes")), "Kayıp USD": r2(g("loss")), "Kâr USD": r2(profit),
+        "Malın maliyeti USD": r2(g("cogs")), "Satış masrafı payı USD": r2(g("exp")), "Kur farkı payı USD": r2(g("kur") - g("kes")), "Kayıp USD": r2(g("loss")), "Kâr USD": r2(profit), "Bizim kâr payımız USD": r2(profit * (c.olot?.ortak?.on ? (+c.olot.ortak.share || 0) / 100 : 1)),
         "Sevkiyat": s.ship ? ({ hazir: "Hazırlanıyor", yuklendi: "Yüklendi", yolda: "Yolda", teslim: "Teslim edildi" })[s.ship.status] || "" : "", "Yükleme": s.ship?.loadDate || "", "Tahmini teslim": R.eta?.get("s:" + s.id)?.date || "", "Teslim": s.ship?.deliveredDate || "",
         "Belge no": s.docNo || s.ciNo || "", "Plaka": (s.ship?.plates || []).join(", ") || s.plate || "", "Not": s.note || "" }; }); });
     // satış başına para durumu (tahsilat bir kere yazılır)
@@ -445,11 +463,11 @@ const CALC = (() => {
       if (p.dir === "out") return p.saleId ? "Alıcıya ödeme" : "Tedarikçiye ödeme";
       return p.lotId && !p.saleId && l && !l.ortak?.on ? "Tedarikçi iadesi" : p.lotId && !p.saleId ? "Ortaktan tahsilat" : "Tahsilat"; };
     out["Ödemeler"] = (D.pays || []).filter(inFirm).slice().sort(byDate).map((p) => ({ "Tarih": p.date, "Tür": payType(p), "Firma": H.firm(p.firmId), "Kime / kimden": H.party(p.partyId, p.party), "Açıklama": p.kind || "",
-      "Hesap": String(p.bank || "").replace(/^b:/, ""), "Yöntem": p.method || "", "Tutar": +p.amount || 0, "Para birimi": p.cur, "Kur": p.cur === "TL" ? p.kur : "", "Tutar USD": r2(usd(p.amount, p.cur, p.kur)),
+      "Hesap": String(p.bank || "").replace(/^b:/, ""), "Yöntem": p.method || "", "Tutar": +p.amount || 0, "Para birimi": p.cur, "Kur": p.cur !== "USD" ? p.kur : "", "Tutar USD": r2(R.payUSD ? R.payUSD(p) : usd(p.amount, p.cur, p.kur)),
       "İlgili": p.saleId ? (saleOf.get(p.saleId) ? `Satış ${saleOf.get(p.saleId).date} · ${cust(saleOf.get(p.saleId))}` : "") : p.lotId ? (lotOf.get(p.lotId)?.code || "") : "cariden düşer", "Not": p.note || "" }));
     out["Masraflar"] = (D.exps || []).filter(inFirm).slice().sort(byDate).map((x) => { const s = saleOf.get(x.saleId), l = lotOf.get(x.lotId);
       return { "Tarih": x.date, "Tür": x.cat || "", "Firma": H.firm(x.firmId), "Kime": x.payee || "", "İlgili iş": s ? `Satış ${s.date} · ${cust(s)}` : l ? l.code : "Genel gider",
-        "Kim ödedi": x.paidBy === "ortak" ? "Ortak" : x.paidBy === "alici" ? "Alıcı (bizim yerimize)" : "Biz", "Hesap": x.bank || "", "Tutar": +x.amount || 0, "Para birimi": x.cur, "Kur": x.cur === "TL" ? x.kur : "", "Tutar USD": r2(expUSD(x)), "Belge no": x.docNo || "", "Not": x.note || "" }; });
+        "Kim ödedi": x.paidBy === "ortak" ? "Ortak" : x.paidBy === "alici" ? "Alıcı (bizim yerimize)" : "Biz", "Hesap": x.bank || "", "Tutar": +x.amount || 0, "Para birimi": x.cur, "Kur": x.cur !== "USD" ? x.kur : "", "Tutar USD": r2(expUSD(x)), "Belge no": x.docNo || "", "Not": x.note || "" }; });
     out["Kapamalar"] = (D.kap || []).filter(inFirm).slice().sort(byDate).map((k) => { const kc = kapCalc(k), s = saleOf.get(k.saleId), l = lotOf.get(k.lotId);
       return { "Tarih": k.date, "Firma": H.firm(k.firmId), "İlgili": s ? `Satış ${s.date} · ${cust(s)}` : l ? `Ortak alım ${l.code}` : "", "Elden giden USD": kc.out,
         "Çarşı kuru": +k.cRate || "", "Banka kuru": +k.bRate || "", "Çarşıda alınan dinar": kc.rates ? Math.round(kc.out * kc.c) : "", "Bankaya yatan dinar": kc.rates && !kc.wait ? Math.round(kc.inn * kc.b) : "",
@@ -512,7 +530,7 @@ const fmt0 = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 });
 const fmt2 = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 2 });
 const usdf = (v: number) => (v < 0 ? "−" : "") + "$" + fmt0.format(Math.abs(Math.round(v)));
 const MON = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
-const fd = (d?: string) => { if (!d) return "—"; const [y, m, dd] = d.slice(0, 10).split("-"); return `${+dd} ${MON[+m - 1]} ${y}`; };
+const fd = (d?: string) => { if (!d) return "—"; const [y, m, dd] = d.slice(0, 10).split("-"); return `${+dd} ${MON[+m - 1] || ""} ${esc(y)}`; };
 const todayTR = () => iso(new Date(Date.now() + 3 * 3600e3));
 // ortak alımda ortağa teslim edilmiş (gelmiş) ama satılmamış mal
 const ortakWaiting = (M: any, lots: any[]) => lots.filter((l: any) => l.ortak?.on && l.status !== "kapandi").map((l: any) => {
@@ -553,13 +571,14 @@ async function doHaftalik(req: Request) {
   }
   const rows = await allDocs();
   const M = model(rows);
-  const { data: members } = await admin.from("members").select("email,role,name");
+  const { data: members } = await admin.from("members").select("email,role,name,gizle");
   const owner = (members || []).find((m) => m.role === "owner");
-  const backupTo = String(settings.backupTo || owner?.email || "").trim();
+  const ownerSet = (members || []).some((m) => m.role === "owner" && String(m.email).toLowerCase() === String(settings.backupBy || "").toLowerCase());
+  const backupTo = String((ownerSet && settings.backupTo) || owner?.email || "").trim();
   const sent: string[] = [];
   if (test === "digest" || (!test && settings.digest !== false)) {
     const html = digestHtml(M);
-    const to = test ? [me!.email] : (members || []).map((m) => m.email);
+    const to = test ? [me!.email] : (members || []).filter(seesKar).map((m) => m.email);
     for (const t of to) { await sendMail({ to: t, subject: `Ürün Defteri · Haftalık özet · ${fd(todayTR())}`, html }); sent.push("özet→" + t); }
   }
   if (test === "backup" || (!test && settings.backup !== false)) {
@@ -595,7 +614,7 @@ const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&
 
 function digestHtml(M: ReturnType<typeof model>) {
   const t = todayTR();
-  const weekAgo = iso(new Date(Date.parse(t) - 7 * 864e5));
+  const weekAgo = iso(new Date(Date.parse(t) - 6 * 864e5)); // bugün dahil 7 gün
   const lotLabel = (l: any) => `${esc(l.code)} · ${esc([...new Set(l.items.map((it: any) => `${M.prodName(it)}${it.model ? " " + it.model : ""}`))].join(", "))}`;
   const itLabel = (it: any) => `${M.prodName(it)}${it?.model ? " " + it.model : ""}`;
   const age = (d: string) => (d ? -daysTo(d) : 0);
@@ -690,7 +709,7 @@ function buildXlsx(XLSX: any, M: ReturnType<typeof model>) {
   // uygulamadaki "Excel'e aktar" ile aynı sayfalar (CALC.sheets)
   const STG: Record<string, string> = { ...ST, depoda: "Depoda" };
   const SH = CALC.sheets(M.D, M.R, { firm: M.firm, party: M.pname, prod: M.prodName, stage: (l: any) => l.status === "depoda" ? (l.dest === "irak" ? "Irak deposunda" : "Mersin SB'de") : STG[l.status] || l.status });
-  for (const k of ["Alımlar", "Satışlar", "Satış tahsilatları", "Ödemeler", "Masraflar", "Kapamalar", "Elden işler", "Fire, iade, kayıp", "Irak sevkleri", "Kâr hareketleri"]) add(SH[k], k);
+  for (const k of ["Alımlar", "Satışlar", "Satış tahsilatları", "Ödemeler", "Masraflar", "Depozitolar", "Kapamalar", "Elden işler", "Fire, iade, kayıp", "Irak sevkleri", "Kâr hareketleri"]) if (SH[k]) add(SH[k], k);
   const acc = (k: string) => { const [b, c] = String(k).split("|"); return `${b.replace(/^b:/, "")}${b.startsWith("b:") ? " (" + M.firm("b") + ")" : ""} · ${c || "USD"}`; };
   add(M.trf.slice().sort((a: any, b: any) => String(a.date).localeCompare(String(b.date))).map((t: any) => ({ "Tarih": t.date, "Çıkan hesap": acc(t.from), "Çıkan tutar": +t.out || 0, "Giren hesap": acc(t.to), "Giren tutar": +t.in || 0, "Not": t.note || "" })), "Transferler");
   for (const k of ["Cari tedarikçi", "Cari müşteri", "Rehber"]) add(SH[k], k);
@@ -947,8 +966,9 @@ async function doPushKayit(req: Request) {
   if (error) throw error;
   return { ok: true, on: true, prefs };
 }
-async function pushTo(filter: (s: any) => boolean, msg: { title: string; body: string; url?: string; tag?: string }) {
-  const subs = (await subscriptions()).filter(filter);
+async function pushTo(filter: (s: any) => boolean, msg: { title: string; body: string; url?: string; tag?: string; kar?: boolean }) {
+  const mm = await memberMap();
+  const subs = (await subscriptions()).filter((s) => { const m = mm.get(String(s.email || "").toLowerCase()); return m && (!msg.kar || seesKar(m)) && filter(s); });
   let ok = 0;
   for (const s of subs) {
     try {
@@ -981,14 +1001,14 @@ async function doBildirim() {
       const tir = L.transport === "tir", w = tir ? "TIR" : "Konteyner", via = tir ? [L.trucker, ...(L.plates || [])].filter(Boolean).join(" · ") : L.carrier;
       const yer = l.dest === "irak" ? "Irak deposunda" : "Mersin'de";
       const lotLabel = (l: any) => lotLabel0(l) + (l.loads?.length ? ` · ${g.n}. yükleme` : "");
-      if (d === 3 || d === 1 || d === 0) alerts.push({ k: `eta:${g.key}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini: " : ""}${d === 0 ? `${w} bugün ${yer}` : `${w} ${d === 1 ? "yarın" : "3 gün sonra"} ${yer}`}`, body: `${lotLabel(l)}${via ? " · " + via : ""}${E.auto ? ` · yükleme + ${E.days} gün` : ""}`, url: `./#lot=${l.id}` });
-      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `eta:${g.key}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini varış" : "Varış"} ${-d} gün geçti`, body: `${lotLabel(l)} · ${tir ? "nakliyeciden" : "gemi firmasından"} kontrol et; geldiyse "Depoda" işaretle`, url: `./#lot=${l.id}` });
+      if (d === 3 || d === 1 || d === 0) alerts.push({ k: `eta:${g.key}:${E.date}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini: " : ""}${d === 0 ? `${w} bugün ${yer}` : `${w} ${d === 1 ? "yarın" : "3 gün sonra"} ${yer}`}`, body: `${lotLabel(l)}${via ? " · " + via : ""}${E.auto ? ` · yükleme + ${E.days} gün` : ""}`, url: `./#lot=${l.id}` });
+      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `eta:${g.key}:${E.date}:${d}`, pref: "eta", title: `${E.auto ? "Tahmini varış" : "Varış"} ${-d} gün geçti`, body: `${lotLabel(l)} · ${tir ? "nakliyeciden" : "gemi firmasından"} kontrol et; geldiyse "Depoda" işaretle`, url: `./#lot=${l.id}` });
     } }
     const c = M.lotC.get(l.id);
     if (l.payDue && c && c.due > 1) {
       const d = daysTo(l.payDue);
-      if (d === 3 || d === 0) alerts.push({ k: `lotdue:${l.id}:${d}`, pref: "due", title: d === 0 ? "Tedarikçi ödemesinin vadesi bugün" : "Tedarikçi ödemesine 3 gün kaldı", body: `${M.pname(l.supplierId, l.supplier)} · ${l.code} · kalan ${usdf(c.due)}`, url: `./#lot=${l.id}` });
-      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `lotdue:${l.id}:${d}`, pref: "due", title: `Tedarikçi ödemesi ${-d} gün gecikti`, body: `${M.pname(l.supplierId, l.supplier)} · ${l.code} · kalan ${usdf(c.due)}`, url: `./#lot=${l.id}` });
+      if (d === 3 || d === 0) alerts.push({ k: `lotdue:${l.id}:${l.dueDate}:${d}`, pref: "due", title: d === 0 ? "Tedarikçi ödemesinin vadesi bugün" : "Tedarikçi ödemesine 3 gün kaldı", body: `${M.pname(l.supplierId, l.supplier)} · ${l.code} · kalan ${usdf(c.due)}`, url: `./#lot=${l.id}` });
+      else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `lotdue:${l.id}:${l.dueDate}:${d}`, pref: "due", title: `Tedarikçi ödemesi ${-d} gün gecikti`, body: `${M.pname(l.supplierId, l.supplier)} · ${l.code} · kalan ${usdf(c.due)}`, url: `./#lot=${l.id}` });
     }
   }
   // müşteriye giden sevkiyat: teslimden 1 gün önce, teslim günü, gecikince 3 günde bir
@@ -1006,17 +1026,17 @@ async function doBildirim() {
     else if (d < 0 && (-d) % 3 === 1) alerts.push({ k: `saledue:${s.id}:${d}`, pref: "due", title: `Tahsilat ${-d} gün gecikti`, body: `${who} · ${usdf(c.due)} ödenmedi`, url: `./#sale=${s.id}` });
   }
   // Irak işleri: resmi havalesi gelmeyen kapama (7 günde bir), uzun süredir konsinyede bekleyen mal (30. günden sonra 15 günde bir)
-  for (const k of M.kaps) { const kc = CALC.kapCalc(k); if (!kc.wait) continue; const g = -daysTo(k.date); if (g < 7 || g % 7) continue;
+  for (const k of M.kaps) { const kc = CALC.kapCalc(k); if (!kc.wait) continue; const g = -daysTo(k.date); if (!k.date || !(g >= 7) || g % 7) continue;
     const s = M.sales.find((x: any) => x.id === k.saleId), l = M.lots.find((x: any) => x.id === k.lotId);
     alerts.push({ k: `kapwait:${k.id}:${g}`, pref: "irak", title: `Kapamanın resmi havalesi ${g} gündür bekleniyor`, body: `${s ? M.pname(s.customerId, s.customer) : l ? l.code : ""} · ${usdf(kc.out)} elden${kc.part ? ` · ${usdf(kc.inn)} geldi` : ""}`, url: s ? `./#sale=${s.id}` : l ? `./#lot=${l.id}` : "./" }); }
-  for (const s of M.sales) { if (!s.realLater) continue; const c = M.saleC.get(s.id); if (!c || c.pendKg <= 0.5) continue; const g = -daysTo(s.date); if (g < 30 || g % 15) continue;
+  for (const s of M.sales) { if (!s.realLater) continue; const c = M.saleC.get(s.id); if (!c || c.pendKg <= 0.5) continue; const g = -daysTo(s.date); if (!s.date || !(g >= 30) || g % 15) continue;
     alerts.push({ k: `konswait:${s.id}:${g}`, pref: "irak", title: `Konsinye mal ${g} gündür müşteride`, body: `${M.pname(s.customerId, s.customer)} · ${fmt0.format(Math.round(c.pendKg))} kg satılmayı bekliyor`, url: `./#sale=${s.id}` }); }
   for (const x of ortakWaiting(M, M.lots)) { const g = -daysTo(x.since); if (!x.since || g < 30 || g % 15) continue;
     alerts.push({ k: `ortakwait:${x.l.id}:${g}`, pref: "irak", title: `Ortaktaki mal ${g} gündür satılmadı`, body: `${M.pname(x.l.ortak.partnerId)} · ${x.l.code} · ${x.rows.map((r: any) => `${M.prodName(r.it)} ${fmt0.format(Math.round(r.kg))} kg`).join(", ")}`, url: `./#lot=${x.l.id}` }); }
   // depozito: beklenen dönüş tarihi varsa o gün ve sonra haftada bir; yoksa 30. günden sonra 15 günde bir
   for (const x of M.depo) { const c = CALC.depoCalc(x); if (c.done) continue; const g = -daysTo(x.date), amt = c.cur === "TL" ? fmt0.format(Math.round(c.open)) + " ₺" : usdf(c.open);
     const body = `${x.who || "—"}${x.ref ? " · " + x.ref : ""} · ${amt} bekliyor`;
-    if (x.due) { const d = daysTo(x.due); if (d === 0 || (d < 0 && (-d) % 7 === 0)) alerts.push({ k: `depo:${x.id}:${d}`, pref: "due", title: d === 0 ? "Depozitonun dönme günü bugün" : `Depozito ${-d} gün gecikti`, body, url: `./#depo=${x.id}` }); }
+    if (x.due) { const d = daysTo(x.due); if (d === 0 || (d < 0 && (-d) % 7 === 0)) alerts.push({ k: `depo:${x.id}:${x.due}:${d}`, pref: "due", title: d === 0 ? "Depozitonun dönme günü bugün" : `Depozito ${-d} gün gecikti`, body, url: `./#depo=${x.id}` }); }
     else if (g >= 30 && g % 15 === 0) alerts.push({ k: `depo:${x.id}:${g}`, pref: "due", title: `Depozito ${g} gündür geri gelmedi`, body, url: `./#depo=${x.id}` }); }
   const fresh = alerts.filter((a) => !log[a.k]);
   const out: any[] = [];
@@ -1084,7 +1104,7 @@ async function doOlay(req: Request) {
   const log = (await getDoc("settings", "pushnew")) || {};
   if (log[k]) return { ok: true, atlandi: "gönderildi" };
   const who = me.name || me.email.split("@")[0];
-  const r = await pushTo((s) => wantPref(s, "irak") && s.email !== me.email, { title: `${who}: ${title}`, body, url, tag: k });
+  const r = await pushTo((s) => wantPref(s, "irak") && s.email !== me.email, { title: `${who}: ${title}`, body, url, tag: k, kar: type === "kap" });
   log[k] = todayTR();
   const keep: Record<string, string> = {}; for (const [kk, v] of Object.entries(log)) if (typeof v === "string" && daysTo(v) > -7) keep[kk] = v;
   await putDoc("settings", "pushnew", keep);

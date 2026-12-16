@@ -245,6 +245,17 @@ T("depozito: verilen − dönen − kesilen; TL kurla dolara çevrilir", () => {
   const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (it) => it.productId, stage: (l) => l.status }); assert.equal(SH["Depozitolar"][0]["Bekleyen USD"], 2000);
 });
 
+T("inceleme düzeltmeleri: yükleme > kalem kg kırpılır, silinen kaleme ait yükleme sayılmaz, Alımlar toplamı bir kez, bozuk tarih çökertmez", () => {
+  const D = base(); const l = D.lots.find((x) => x.items.length >= 1); const it = l.items[0];
+  l.status = "depoda"; l.loads = [{ id: "a", status: "depoda", arriveDate: "2026-10-01", kg: { [it.k]: (+it.kg || 0) + 5000, zz: 999 } }];
+  let R = CALC.compute(D); const ci = R.item.get(l.id + "|" + it.k), sp = CALC.itemSplit(ci);
+  assert.ok(sp.ord + sp.yol + sp.dep <= CALC.itemStock(ci) + 0.01, "aşamalar stoktan fazla olamaz");
+  assert.ok(!("zz" in CALC.legsOf(l)[0].kg), "silinmiş kaleme ait kg yok sayılır");
+  const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (x) => x.productId, stage: (x) => x.status });
+  const multi = D.lots.find((x) => x.items.length > 1); if (multi) { const rows = SH["Alımlar"].filter((r) => r["Kod"] === multi.code); assert.equal(rows.filter((r) => r["Alım toplam USD"] !== "").length, 1, "alım toplamı yalnız ilk satırda"); }
+  const D2 = base(); D2.lots[0].eta = ""; D2.lots[0].loadDate = "01.11.2026"; D2.lots[0].origin = "Şili"; CALC.compute(D2);
+});
+
 T("Excel sayfaları = olaylar (Kâr hareketleri toplamı)", () => {
   const D = base(), R = CALC.compute(D);
   const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (it) => it.productId, stage: (l) => l.status });

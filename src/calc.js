@@ -36,7 +36,7 @@ const CALC = (() => {
     gemi: { "Şili": 42, "Arjantin": 40, "Brezilya": 35, "ABD": 32, "Vietnam": 38, "Hindistan": 25, "Çin": 35, "Fildişi Sahili": 28, "İran": 20, "Afganistan": 30, "Özbekistan": 30, "Türkiye": 3 },
     tir: { "İran": 6, "Türkiye": 4, "Afganistan": 14, "Özbekistan": 12, "Hindistan": 25, "Çin": 25 },
   };
-  const addDays = (d, n) => { const x = new Date(Date.parse(d + "T12:00:00Z") + Math.round(n) * 864e5); return x.toISOString().slice(0, 10); };
+  const addDays = (d, n) => { const t = Date.parse(String(d).slice(0, 10) + "T12:00:00Z"); if (!isFinite(t)) return ""; const x = new Date(t + Math.round(n) * 864e5); return x.toISOString().slice(0, 10); };
   const daysBetween = (a, b) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 864e5);
   const trKey = (l) => (l.transport === "tir" ? "tir" : "gemi");
   function transitDays(D, origin, tr, dest, exceptId) {
@@ -53,7 +53,8 @@ const CALC = (() => {
     if (l.eta) return { date: l.eta, auto: false };
     if (!l.loadDate || !l.origin) return null;
     const t = transitDays(D, l.origin, trKey(l), l.dest === "irak" ? "irak" : "mersin", l.id);
-    return t ? { date: addDays(l.loadDate, t.days), auto: true, ...t } : null;
+    const date = t ? addDays(l.loadDate, t.days) : "";
+    return date ? { date, auto: true, ...t } : null;
   }
   /* Kısmi yükleme: bir alım parça parça yüklenebilir (l.loads = [{id, kg:{kalemK: kg}, status yuklendi|yolda|depoda, loadDate, transport, eta, arriveDate, ...}]).
      "Bacak" = alımın yolculuğu ayrı izlenen parçası: yükleme yoksa alımın tamamı tek bacak (eski davranış); varsa her yükleme bir bacak,
@@ -64,7 +65,8 @@ const CALC = (() => {
   const loadsSorted = (l) => (l.loads || []).slice().sort((a, b) => String(a.loadDate || "9").localeCompare(String(b.loadDate || "9")) || String(a.id).localeCompare(String(b.id)));
   function legsOf(l) {
     if (!(l.loads || []).length) return [{ key: l.id, lot: l, ld: null, status: l.status, src: l, kg: Object.fromEntries((l.items || []).map((it) => [it.k, +it.kg || 0])) }];
-    const out = loadsSorted(l).map((ld, i) => ({ key: l.id + "#" + ld.id, lot: l, ld, n: i + 1, status: ld.status || "yuklendi", kg: { ...(ld.kg || {}) },
+    const ks = new Set((l.items || []).map((it) => it.k)), only = (m) => Object.fromEntries(Object.entries(m || {}).filter(([k]) => ks.has(k)));
+    const out = loadsSorted(l).map((ld, i) => ({ key: l.id + "#" + ld.id, lot: l, ld, n: i + 1, status: ld.status || "yuklendi", kg: only(ld.kg),
       src: { ...l, ...ld, id: l.id + "#" + ld.id, origin: l.origin, dest: l.dest, transport: ld.transport || l.transport, loadDate: ld.loadDate || "", eta: ld.eta || "", arriveDate: ld.arriveDate || "" } }));
     const rest = lotRest(l);
     if (sum(Object.values(rest), (x) => x) > 0.5) out.push({ key: l.id + "#rest", lot: l, ld: null, rest: true, kg: rest,
@@ -78,6 +80,7 @@ const CALC = (() => {
     const b = { ord: 0, yol: 0, dep: 0 }, k = ci.it.k;
     for (const g of legsOf(ci.lot)) { const o = LEG_ORD[g.status] ?? 0, v = +g.kg[k] || 0; if (o >= 4) b.dep += v; else if (o >= 2) b.yol += v; else b.ord += v; }
     const left = Math.max(0, hereLeft(ci)), kg = +ci.it.kg || 0;
+    let over = b.ord + b.yol + b.dep - kg; for (const z of ["ord", "yol", "dep"]) { if (over <= 0) break; const t = Math.min(over, b[z]); b[z] -= t; over -= t; }
     let used = Math.max(0, kg - left); for (const z of ["dep", "yol", "ord"]) { const t = Math.min(used, b[z]); b[z] -= t; used -= t; }
     if (left > kg) b.dep += left - kg; // sayım fazlası
     return b;
@@ -177,7 +180,7 @@ const CALC = (() => {
         if (ci) { ci.lostKg = (ci.lostKg || 0) + lost; for (const r of myRet.filter((r) => r.kind === "kayip")) ev({ kind: "lost", date: r.date, firm: s.firmId, saleId: s.id, li: i, lotId: ci.lot.id, ci, kg: +r.kg || 0, loss: (+r.kg || 0) * costAt(ci, ln.loc), share: shareOf(ci.lot), market: s.market });
           ci.consumed += consumed; ci.soldKg += soldKg; ci.konsKg += pend; if (ln.loc === "irak") ci.soldIrak += consumed; }
         pendKg += pend; rev += realAmt;
-        lines.push({ ln, i, ci, amtUSD: usd(realAmt, s.cur, s.kur), offUSD: usd(amt, s.cur, s.kur), realKg, soldKg, pend, iade, lost, consumed });
+        lines.push({ ln, i, ci, realAmt, amtUSD: usd(realAmt, s.cur, s.kur), offUSD: usd(amt, s.cur, s.kur), realKg, soldKg, pend, iade, lost, consumed });
       });
       const totUSD = usd(tot, s.cur, s.kur), revUSD = usd(rev, s.cur, s.kur);
       const ps = pays.filter((p) => p.dir === "in" && p.saleId === s.id), got = sum(ps, payUSD);
@@ -299,15 +302,16 @@ const CALC = (() => {
     const cust = (s) => H.party(s.customerId, s.customer), supp = (l) => H.party(l.supplierId, l.supplier);
     const MKT = { irak: "Irak", ic: "İç piyasa", diger: "İhracat" };
     const out = {};
-    out["Alımlar"] = lots.flatMap((l) => { const c = R.lot.get(l.id); return l.items.map((it) => { const ci = R.item.get(l.id + "|" + it.k);
+    // alım toplamı / ödenen / kâr gibi alım düzeyindeki rakamlar yalnız alımın ilk satırında (sütun toplanınca iki kez sayılmasın)
+    out["Alımlar"] = lots.flatMap((l) => { const c = R.lot.get(l.id); return l.items.map((it, ix) => { const ci = R.item.get(l.id + "|" + it.k), F = (v) => (ix ? "" : v);
       return { "Kod": l.code, "Firma": H.firm(l.firmId), "Ortak": l.ortak?.on ? `${H.party(l.ortak.partnerId)} %${l.ortak.share}` : "", "Tedarikçi": supp(l), "Menşe": l.origin || "", "Ürün": H.prod(it), "Model": it.model || "",
         "Alınan kg": +it.kg || 0, "Fiyat /kg": it.ppk, "Para birimi": l.cur, "Kur": l.cur === "TL" ? l.kur : "", "Satır tutarı": r2((+it.kg || 0) * (+it.ppk || 0)),
         "Satılan kg": ci ? r2(ci.soldKg) : 0, "Konsinyede kg": ci ? r2(ci.konsKg) : 0, "Fire kg": ci ? r2(ci.adjKg) : 0, "Tedarikçiye iade kg": ci ? r2(ci.supRetKg) : 0,
         "Kalan kg": ci ? r2(itemStock(ci)) : +it.kg || 0, "Irak'ta kalan kg": ci ? r2(Math.max(0, isIrakDest(l) ? itemStock(ci) : irakLeft(ci))) : 0,
         "Maliyet $/kg (masraflar dahil)": ci ? r4(landedOf(ci)) : "", "Irak'ta maliyet $/kg (sevk navlunu dahil)": ci && ci.sevkExp ? r4(landedIrakOf(ci)) : "", "Son maliyet $/kg (her şey dahil)": ci ? r4(ci.finalCost) : "",
         "Aşama": H.stage(l), "Varış yeri": isIrakDest(l) ? "Doğrudan Irak deposu" : "Mersin SB",
-        "Alım toplam USD": r2(c.costUSD), "İade / indirim USD": r2(c.cred), "Ödenen USD": r2(c.paid), "Kalan borç USD": r2(c.due),
-        "Alım kârı USD (satılan kısım)": r2(c.profit), "Bizim kâr payımız USD": l.ortak?.on ? r2(c.ourProfit) : r2(c.profit), "Ortaktan beklenen USD": l.ortak?.on ? r2(c.odue) : "",
+        "Alım toplam USD": F(r2(c.costUSD)), "İade / indirim USD": F(r2(c.cred)), "Ödenen USD": F(r2(c.paid)), "Kalan borç USD": F(r2(c.due)),
+        "Alım kârı USD (satılan kısım)": F(r2(c.profit)), "Bizim kâr payımız USD": F(l.ortak?.on ? r2(c.ourProfit) : r2(c.profit)), "Ortaktan beklenen USD": F(l.ortak?.on ? r2(c.odue) : ""),
         "Sipariş": l.orderDate || "", "Yükleme": (l.loads || []).length ? loadsSorted(l).map((ld) => `${ld.loadDate || "?"} ${sum(Object.values(ld.kg || {}), (x) => x)} kg${ld.arriveDate ? " (geldi " + ld.arriveDate + ")" : ""}`).join("; ") : l.loadDate || "", "Tahmini varış": R.eta?.get(l.id)?.date || l.eta || "", "Varış tahmini nasıl": R.eta?.get(l.id) ? (R.eta.get(l.id).auto ? `yükleme + ${R.eta.get(l.id).days} gün` : "elle girildi") : "", "Varış": l.arriveDate || "", "Taşıma": l.transport === "tir" ? "TIR" : "Gemi",
         "Gemi / nakliye firması": l.transport === "tir" ? l.trucker || "" : l.carrier || l.vessel || "", "Konteyner no": (Array.isArray(l.cntNos) ? l.cntNos : [l.cntNos]).filter(Boolean).join(", "),
         "Konşimento": l.bl || "", "Booking": l.booking || "", "TIR plakası": (l.plates || []).join(", "), "CMR": l.cmr || "", "Fatura no": l.invoiceNo || "", "Not": l.note || "" }; }); });
@@ -317,9 +321,9 @@ const CALC = (() => {
       const profit = g("rev") - g("cogs") - g("exp") + g("kur") - g("kes") - g("loss");
       return { "Tarih": s.date, "Firma": H.firm(s.firmId), "Müşteri": cust(s), "Pazar": MKT[s.market] || s.market || "", "Ortak alım": c.olot?.code || "", "Konsinye": s.realLater ? "Evet" : "",
         "Alım": ci?.lot.code || "", "Stok yeri": L.ln.loc === "irak" || isIrakDest(ci?.lot) ? "Irak deposu" : "Mersin SB", "Ürün": ci ? H.prod(ci.it) : "", "Model": ci?.it.model || "",
-        "Faturadaki kg": +L.ln.kg || 0, "Fatura fiyatı /kg": !s.realLater && +L.ln.invPpk > 0 ? +L.ln.invPpk : L.ln.ppk, "Gerçek fiyat /kg": s.realLater ? (L.soldKg ? r4(L.amtUSD / L.soldKg) : "") : L.ln.ppk, "Para birimi": s.cur, "Kur": s.cur === "TL" ? s.kur : "", "Fatura tutarı USD": r2(L.offUSD),
+        "Faturadaki kg": +L.ln.kg || 0, "Fatura fiyatı /kg": !s.realLater && +L.ln.invPpk > 0 ? +L.ln.invPpk : L.ln.ppk, "Gerçek fiyat /kg": s.realLater ? (L.soldKg ? r4(L.realAmt / L.soldKg) : "") : L.ln.ppk, "Para birimi": s.cur, "Kur": s.cur === "TL" ? s.kur : "", "Fatura tutarı USD": r2(L.offUSD),
         "Satılan kg": r2(L.soldKg), "İade kg": r2(L.iade), "Kayıp kg": r2(L.lost), "Konsinyede bekleyen kg": r2(L.pend), "Gerçek satış USD": r2(L.amtUSD),
-        "Malın maliyeti USD": r2(g("cogs")), "Satış masrafı payı USD": r2(g("exp")), "Kur farkı payı USD": r2(g("kur") - g("kes")), "Kayıp USD": r2(g("loss")), "Kâr USD": r2(profit),
+        "Malın maliyeti USD": r2(g("cogs")), "Satış masrafı payı USD": r2(g("exp")), "Kur farkı payı USD": r2(g("kur") - g("kes")), "Kayıp USD": r2(g("loss")), "Kâr USD": r2(profit), "Bizim kâr payımız USD": r2(profit * (c.olot?.ortak?.on ? (+c.olot.ortak.share || 0) / 100 : 1)),
         "Sevkiyat": s.ship ? ({ hazir: "Hazırlanıyor", yuklendi: "Yüklendi", yolda: "Yolda", teslim: "Teslim edildi" })[s.ship.status] || "" : "", "Yükleme": s.ship?.loadDate || "", "Tahmini teslim": R.eta?.get("s:" + s.id)?.date || "", "Teslim": s.ship?.deliveredDate || "",
         "Belge no": s.docNo || s.ciNo || "", "Plaka": (s.ship?.plates || []).join(", ") || s.plate || "", "Not": s.note || "" }; }); });
     // satış başına para durumu (tahsilat bir kere yazılır)
@@ -330,11 +334,11 @@ const CALC = (() => {
       if (p.dir === "out") return p.saleId ? "Alıcıya ödeme" : "Tedarikçiye ödeme";
       return p.lotId && !p.saleId && l && !l.ortak?.on ? "Tedarikçi iadesi" : p.lotId && !p.saleId ? "Ortaktan tahsilat" : "Tahsilat"; };
     out["Ödemeler"] = (D.pays || []).filter(inFirm).slice().sort(byDate).map((p) => ({ "Tarih": p.date, "Tür": payType(p), "Firma": H.firm(p.firmId), "Kime / kimden": H.party(p.partyId, p.party), "Açıklama": p.kind || "",
-      "Hesap": String(p.bank || "").replace(/^b:/, ""), "Yöntem": p.method || "", "Tutar": +p.amount || 0, "Para birimi": p.cur, "Kur": p.cur === "TL" ? p.kur : "", "Tutar USD": r2(usd(p.amount, p.cur, p.kur)),
+      "Hesap": String(p.bank || "").replace(/^b:/, ""), "Yöntem": p.method || "", "Tutar": +p.amount || 0, "Para birimi": p.cur, "Kur": p.cur !== "USD" ? p.kur : "", "Tutar USD": r2(R.payUSD ? R.payUSD(p) : usd(p.amount, p.cur, p.kur)),
       "İlgili": p.saleId ? (saleOf.get(p.saleId) ? `Satış ${saleOf.get(p.saleId).date} · ${cust(saleOf.get(p.saleId))}` : "") : p.lotId ? (lotOf.get(p.lotId)?.code || "") : "cariden düşer", "Not": p.note || "" }));
     out["Masraflar"] = (D.exps || []).filter(inFirm).slice().sort(byDate).map((x) => { const s = saleOf.get(x.saleId), l = lotOf.get(x.lotId);
       return { "Tarih": x.date, "Tür": x.cat || "", "Firma": H.firm(x.firmId), "Kime": x.payee || "", "İlgili iş": s ? `Satış ${s.date} · ${cust(s)}` : l ? l.code : "Genel gider",
-        "Kim ödedi": x.paidBy === "ortak" ? "Ortak" : x.paidBy === "alici" ? "Alıcı (bizim yerimize)" : "Biz", "Hesap": x.bank || "", "Tutar": +x.amount || 0, "Para birimi": x.cur, "Kur": x.cur === "TL" ? x.kur : "", "Tutar USD": r2(expUSD(x)), "Belge no": x.docNo || "", "Not": x.note || "" }; });
+        "Kim ödedi": x.paidBy === "ortak" ? "Ortak" : x.paidBy === "alici" ? "Alıcı (bizim yerimize)" : "Biz", "Hesap": x.bank || "", "Tutar": +x.amount || 0, "Para birimi": x.cur, "Kur": x.cur !== "USD" ? x.kur : "", "Tutar USD": r2(expUSD(x)), "Belge no": x.docNo || "", "Not": x.note || "" }; });
     out["Kapamalar"] = (D.kap || []).filter(inFirm).slice().sort(byDate).map((k) => { const kc = kapCalc(k), s = saleOf.get(k.saleId), l = lotOf.get(k.lotId);
       return { "Tarih": k.date, "Firma": H.firm(k.firmId), "İlgili": s ? `Satış ${s.date} · ${cust(s)}` : l ? `Ortak alım ${l.code}` : "", "Elden giden USD": kc.out,
         "Çarşı kuru": +k.cRate || "", "Banka kuru": +k.bRate || "", "Çarşıda alınan dinar": kc.rates ? Math.round(kc.out * kc.c) : "", "Bankaya yatan dinar": kc.rates && !kc.wait ? Math.round(kc.inn * kc.b) : "",

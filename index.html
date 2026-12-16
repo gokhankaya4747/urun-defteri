@@ -640,7 +640,7 @@ tfoot td{background:var(--surface-2)}
 .hrow .hdiff{font-size:13px;color:var(--fg);margin-top:4px;line-height:1.5}
 .hrow .end{align-self:center}
 /* personel: kâr/maliyet ve silme gizli (silme veritabanında da kapalı) */
-body.g-kar .fin,body.g-sil [data-act="del"],body.g-sil [data-act$="-del"],body.g-sil [data-act="hist-restore"],body.g-excel [data-act="export"],body.g-excel .xlsec{display:none!important}
+body.g-kar .fin,body.g-sil [data-act="del"],body.g-sil [data-act$="-del"]:not([data-act="row-del"]):not([data-act="list-del"]):not([data-act="ffile-del"]):not([data-act="scan-del"]):not([data-act="bey-del"]),body.g-sil [data-lb="del"],body.g-sil [data-act="hist-restore"],body.g-excel [data-act="export"],body.g-excel .xlsec{display:none!important}
 .gzrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;font-size:13px}
 .gzrow .chip[aria-pressed="true"]{background:var(--bad-soft);color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,transparent)}
 #netbar{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:60;max-width:min(560px,calc(100vw - 24px));background:var(--warn-soft);color:var(--fg);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:10px;padding:8px 12px;font-size:13px;box-shadow:0 4px 18px rgba(0,0,0,.12);text-align:center}
@@ -676,7 +676,7 @@ body.g-kar .fin,body.g-sil [data-act="del"],body.g-sil [data-act$="-del"],body.g
 
 <script src="supabase.js"></script>
 <script src="config.js?v=a7e2af8e99"></script>
-<script src="runtime.js?v=bb5414c28e"></script>
-<script src="calc.js?v=5fb619ee1a"></script>
-<script src="app.js?v=1cf7520b41"></script>
+<script src="runtime.js?v=6360403817"></script>
+<script src="calc.js?v=a76a23c0b2"></script>
+<script src="app.js?v=6b4f827a68"></script>
 </body></html>

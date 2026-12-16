@@ -170,7 +170,7 @@ function applyPatch(cur, patch) {
       if (v.$push) a = [...a, ...v.$push];
       if (v.$keep) a = a.slice(-v.$keep);
       o[k] = a; }
-    else o[k] = isObj(v) && isObj(cur?.[k]) ? applyPatch(cur[k], v) : v;
+    else o[k] = isObj(v) && (isObj(cur?.[k]) || Object.values(v).some(isOp)) ? applyPatch(cur?.[k], v) : v; // iç içe dizi işlemi ({bal:{hesap:{$push}}})
   }
   return o;
 }
