@@ -261,7 +261,14 @@ const daysSince = d => d ? Math.max(0,Math.round((Date.parse(today())-Date.parse
 function pendingWork(){
   const kap=S.kap.filter(k=>inFirm(k)).map(k=>({k,kc:CALC.kapCalc(k)})).filter(x=>x.kc.wait).sort((a,b)=>String(a.k.date).localeCompare(String(b.k.date)));
   const kons=S.sales.filter(s=>inFirm(s)&&s.realLater&&SC(s).pendKg>0.5).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
-  return {kap,kons};
+  return {kap,kons,ort:ortakWaiting()};
+}
+/* ortak alımda ortağa teslim edilmiş (gelmiş) ama henüz satılmamış mal; süre varıştan sayılır */
+const ortakSince = l => l.arriveDate || (l.loads||[]).map(z=>z.arriveDate).filter(Boolean).sort()[0] || l.statusDates?.depoda || l.orderDate || "";
+function ortakWaiting(){
+  return S.lots.filter(l=>inFirm(l)&&l.ortak?.on&&l.status!=="kapandi").map(l=>{
+    const rows=l.items.map(it=>{ const ci=C.item.get(l.id+"|"+it.k); if(!ci) return null; const kg=l.status==="depoda"?Math.max(0,itemStock(ci)):CALC.itemSplit(ci).dep+Math.max(0,irakLeft(ci)); return kg>0.5?{it,ci,kg}:null; }).filter(Boolean);
+    return {l,rows,since:ortakSince(l)}; }).filter(x=>x.rows.length).sort((a,b)=>String(a.since).localeCompare(String(b.since)));
 }
 const outShipments = () => S.sales.filter(s=>inFirm(s)&&s.ship&&s.ship.status!=="teslim").map(s=>({s,e:shipEta(s)})).sort((a,b)=>String(a.e?.date||"9").localeCompare(String(b.e?.date||"9")));
 function shipRow({s,e}){ const d=e?etaDays(e):null;
@@ -305,12 +312,14 @@ function sArrivals(){
   return {title:"Varışlar",body};
 }
 function pendingHTML(){
-  const {kap,kons}=pendingWork(), dps=depoOpen(); if(!kap.length&&!kons.length&&!dps.length) return "";
+  const {kap,kons,ort}=pendingWork(), dps=depoOpen(); if(!kap.length&&!kons.length&&!ort.length&&!dps.length) return "";
+  const orr=ort.map(({l,rows,since})=>{ const dd=daysSince(since), c=LC(l);
+    return `<button type="button" class="row" data-lot="${l.id}"><span class="typeic o">ORT</span><span class="main"><div class="t">${esc(partyName(l.ortak.partnerId))} · ortak alım ${esc(l.code)}</div><div class="sub">${rows.map(r=>`${esc(itemLabel(r.it))} ${nf0.format(r.kg)} kg`).join(" · ")} satılmayı bekliyor${c.odue>1&&!GZ("kar")?` · alacak ${usdf(c.odue)}`:""}</div></span><span class="end"><div class="a" style="color:${dd>30?"var(--warn)":"var(--muted)"}">${dd} gün</div></span></button>`; });
   const kr=kap.map(({k,kc})=>{ const s=saleById(k.saleId), l=lotById(k.lotId), dd=daysSince(k.date);
     return `<button type="button" class="row" ${s?`data-sale="${s.id}"`:l?`data-lot="${l.id}"`:""}><span class="typeic kap">KAP</span><span class="main"><div class="t">${esc(s?saleCustomer(s):l?`${l.code} · ${partyName(l.ortak?.partnerId)}`:"—")}</div><div class="sub">${usdf(kc.out)} elden · ${fd(k.date)}${kc.part?` · ${usdf(kc.inn)} geldi, devamı bekleniyor`:" · resmi havale bekleniyor"}</div></span><span class="end"><div class="a" style="color:${dd>7?"var(--warn)":"var(--muted)"}">${dd} gün</div></span></button>`; });
   const or=kons.map(s=>{ const c=SC(s), dd=daysSince(s.date);
     return `<button type="button" class="row" data-sale="${s.id}"><span class="typeic t">KON</span><span class="main"><div class="t">${esc(saleCustomer(s))}</div><div class="sub">${esc([...new Set(c.lines.map(x=>x.ci?itemLabel(x.ci.it):"?"))].join(", "))} · ${nf0.format(c.pendKg)} kg satılmayı bekliyor</div></span><span class="end"><div class="a" style="color:${dd>30?"var(--warn)":"var(--muted)"}">${dd} gün</div></span></button>`; });
-  return `<div class="dsec pendsec"><div class="h"><h4>Bekleyenler</h4></div><div class="panel rows">${[...kr,...or,...dps.map(depoRow)].join("")}</div></div>`;
+  return `<div class="dsec pendsec"><div class="h"><h4>Bekleyenler</h4></div><div class="panel rows">${[...kr,...or,...orr,...dps.map(depoRow)].join("")}</div></div>`;
 }
 function vUrunler(){
   let h=`<div class="vh"><h2>Ürünler</h2><button class="btn pri" type="button" data-act="goto-mal">Mal kimde?</button>${canWrite&&db?`<button class="btn" type="button" data-act="set-products">Ürün / model düzenle</button>`:""}</div>`;

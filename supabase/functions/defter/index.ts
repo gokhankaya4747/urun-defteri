@@ -514,6 +514,11 @@ const usdf = (v: number) => (v < 0 ? "−" : "") + "$" + fmt0.format(Math.abs(Ma
 const MON = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
 const fd = (d?: string) => { if (!d) return "—"; const [y, m, dd] = d.slice(0, 10).split("-"); return `${+dd} ${MON[+m - 1]} ${y}`; };
 const todayTR = () => iso(new Date(Date.now() + 3 * 3600e3));
+// ortak alımda ortağa teslim edilmiş (gelmiş) ama satılmamış mal
+const ortakWaiting = (M: any, lots: any[]) => lots.filter((l: any) => l.ortak?.on && l.status !== "kapandi").map((l: any) => {
+  const rows = l.items.map((it: any) => { const ci = M.items.get(l.id + "|" + it.k); if (!ci) return null; const kg = l.status === "depoda" ? Math.max(0, CALC.itemStock(ci)) : CALC.itemSplit(ci).dep + Math.max(0, CALC.irakLeft(ci)); return kg > 0.5 ? { it, kg } : null; }).filter(Boolean);
+  const since = l.arriveDate || (l.loads || []).map((z: any) => z.arriveDate).filter(Boolean).sort()[0] || l.statusDates?.depoda || l.orderDate || "";
+  return { l, rows, since }; }).filter((x: any) => x.rows.length);
 const daysTo = (d: string) => Math.round((Date.parse(d + "T12:00:00Z") - Date.parse(todayTR() + "T12:00:00Z")) / 864e5);
 const ST: Record<string, string> = { siparis: "Sipariş", onodeme: "Ön ödeme", yuklendi: "Yüklendi", yolda: "Yolda", depoda: "Depoda", kapandi: "Kapandı" };
 const MK: Record<string, string> = { irak: "Irak", ic: "İç piyasa", diger: "İhracat" };
@@ -617,12 +622,15 @@ function digestHtml(M: ReturnType<typeof model>) {
     const kw = kaps.map((k: any) => ({ k, kc: CALC.kapCalc(k) })).filter((x: any) => x.kc.wait).sort((a: any, b: any) => String(a.k.date).localeCompare(String(b.k.date)));
     const kons = sales.filter((s: any) => s.realLater && M.saleC.get(s.id).pendKg > 0.5).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
     const dps = M.depo.filter((x: any) => fil(x.firmId) && !CALC.depoCalc(x).done).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
-    if (kw.length || kons.length || dps.length) {
+    const ortw = ortakWaiting(M, lots.filter((l: any) => fil(l.firmId)));
+    if (kw.length || kons.length || dps.length || ortw.length) {
       h += `<h2 style="${css.h2}">Bekleyenler</h2>` + tbl(["İş", "Kim", "Tutar / miktar", "Süre"], [
         ...kw.map(({ k, kc }: any) => { const s = M.sales.find((x: any) => x.id === k.saleId), l = M.lots.find((x: any) => x.id === k.lotId); const g = age(k.date);
           return [kc.part ? "Kapama · devamı bekleniyor" : "Kapama · resmi havale bekleniyor", esc(s ? M.pname(s.customerId, s.customer) : l ? `${l.code} · ${M.pname(l.ortak?.partnerId)}` : "—"), `${usdf(kc.out)} elden${kc.part ? ` · ${usdf(kc.inn)} geldi` : ""}`, g > 7 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
         ...kons.map((s: any) => { const c = M.saleC.get(s.id); const g = age(s.date);
           return ["Konsinye · satılmayı bekliyor", esc(M.pname(s.customerId, s.customer)), `${esc([...new Set(c.lines.map((L: any) => L.ci ? itLabel(L.ci.it) : "?"))].join(", "))} · ${fmt0.format(Math.round(c.pendKg))} kg`, g > 30 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
+        ...ortw.map((x: any) => { const g = age(x.since);
+          return ["Ortak alım · satılmayı bekliyor", esc(`${M.pname(x.l.ortak.partnerId)} · ${x.l.code}`), esc(x.rows.map((r: any) => `${M.prodName(r.it)}${r.it.model ? " " + r.it.model : ""} ${fmt0.format(Math.round(r.kg))} kg`).join(", ")), g > 30 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
         ...dps.map((x: any) => { const c = CALC.depoCalc(x), g = age(x.date), late = x.due && daysTo(x.due) < 0;
           return [`Depozito · ${esc(x.kind || "geri gelecek")}`, esc(x.who || "—") + (x.ref ? ` · ${esc(x.ref)}` : ""), c.cur === "TL" ? fmt0.format(Math.round(c.open)) + " ₺" : usdf(c.open), late || g > 30 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
       ], [3]);
@@ -1003,6 +1011,8 @@ async function doBildirim() {
     alerts.push({ k: `kapwait:${k.id}:${g}`, pref: "irak", title: `Kapamanın resmi havalesi ${g} gündür bekleniyor`, body: `${s ? M.pname(s.customerId, s.customer) : l ? l.code : ""} · ${usdf(kc.out)} elden${kc.part ? ` · ${usdf(kc.inn)} geldi` : ""}`, url: s ? `./#sale=${s.id}` : l ? `./#lot=${l.id}` : "./" }); }
   for (const s of M.sales) { if (!s.realLater) continue; const c = M.saleC.get(s.id); if (!c || c.pendKg <= 0.5) continue; const g = -daysTo(s.date); if (g < 30 || g % 15) continue;
     alerts.push({ k: `konswait:${s.id}:${g}`, pref: "irak", title: `Konsinye mal ${g} gündür müşteride`, body: `${M.pname(s.customerId, s.customer)} · ${fmt0.format(Math.round(c.pendKg))} kg satılmayı bekliyor`, url: `./#sale=${s.id}` }); }
+  for (const x of ortakWaiting(M, M.lots)) { const g = -daysTo(x.since); if (!x.since || g < 30 || g % 15) continue;
+    alerts.push({ k: `ortakwait:${x.l.id}:${g}`, pref: "irak", title: `Ortaktaki mal ${g} gündür satılmadı`, body: `${M.pname(x.l.ortak.partnerId)} · ${x.l.code} · ${x.rows.map((r: any) => `${M.prodName(r.it)} ${fmt0.format(Math.round(r.kg))} kg`).join(", ")}`, url: `./#lot=${x.l.id}` }); }
   // depozito: beklenen dönüş tarihi varsa o gün ve sonra haftada bir; yoksa 30. günden sonra 15 günde bir
   for (const x of M.depo) { const c = CALC.depoCalc(x); if (c.done) continue; const g = -daysTo(x.date), amt = c.cur === "TL" ? fmt0.format(Math.round(c.open)) + " ₺" : usdf(c.open);
     const body = `${x.who || "—"}${x.ref ? " · " + x.ref : ""} · ${amt} bekliyor`;
