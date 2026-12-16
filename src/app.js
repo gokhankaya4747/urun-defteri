@@ -690,7 +690,7 @@ function sLot(id){
     <div class="dsec"><div class="h"><h4>Alımın masrafları</h4>${canWrite?`<button class="btn sm" type="button" data-act="exp-lot" data-id="${l.id}">+ Masraf</button>`:""}</div><div class="panel rows">${expRows(c.exps)||`<div class="empty">Alıma bağlı masraf yok. Satışa bağlı masraflar (Irak gümrüğü, TIR) satış ekranında görünür ve buradaki kâra dahildir.</div>`}</div></div>
     <details class="dmore"><summary>İşlem notları</summary><div class="log">${log||"Kayıt yok"}</div></details>
     ${byline(l,"lots")}`;
-  const canSevk=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&!isIrakDest(l)&&!(l.sevk||[]).length&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
+  const canSevk=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&!isIrakDest(l)&&!(l.sevk||[]).length&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&mersinKg(ci)>0.5; });
   const foot=canWrite?`<button class="btn" type="button" data-act="edit-lot" data-id="${l.id}">Düzenle</button>${canSevk?`<button class="btn" type="button" data-act="sevk-new" data-id="${l.id}">→ Irak'a gönder</button>`:""}<span class="sp"></span><button class="btn danger" type="button" data-act="del" data-col="lots" data-id="${l.id}">Sil</button>`:"";
   return {title:esc(l.code||"Alım"),body,foot};
 }
@@ -1555,6 +1555,8 @@ function stepTo(id,k,ok){
 const hasLoads = l => (l?.loads||[]).length>0;
 const ldKg = ld => sum(Object.values(ld?.kg||{}),x=>+x||0);
 const restKg = l => sum(Object.values(CALC.lotRest(l)),x=>x);
+/* Mersin SB'ye gerçekten gelmiş, Irak'a gönderilebilir kg (kısmi yüklemede yoldaki kısım hariç) */
+const mersinKg = ci => CALC.itemSplit(ci).dep;
 const lotDepKg = l => sum(l.items,it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci?CALC.itemSplit(ci).dep:0; });
 const LD_ST = [["yuklendi","Yüklendi"],["yolda","Yolda"],["depoda","Geldi"]];
 const ldStName = (l,k) => k==="depoda" ? (isIrakDest(l)?"Irak deposuna geldi":"Mersin'e geldi") : k==="yolda"?"Yolda":"Yüklendi";
@@ -2988,7 +2990,7 @@ function svExpLine(l,sv){ const xs=S.exps.filter(x=>x.lotId===l.id&&x.sevkId===s
   return `<div class="sub">${xs.map(x=>`<button type="button" class="linkbtn" data-exp="${x.id}">${esc(x.cat||"Masraf")} ${moneyf(+x.amount||0,x.cur)}</button>`).join(", ")}<span class="fin"> · kg başına $${nf4.format(kg?tot/kg:0)}</span></div>`; }
 function sevkSec(l){
   if(isIrakDest(l)) return "";
-  const svs=l.sevk||[]; const canSend=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&hereLeft(ci)>0.5; });
+  const svs=l.sevk||[]; const canSend=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&mersinKg(ci)>0.5; });
   if(!svs.length) return "";
   const lab=ik=>{ const it=l.items.find(x=>x.k===ik); return it?itemLabel(it):"?"; };
   return `<div class="dsec"><div class="h"><h4>Irak deposuna sevk</h4>${canSend?`<button class="btn sm pri" type="button" data-act="sevk-new" data-id="${l.id}">→ Irak'a gönder</button>`:""}</div>
@@ -2997,18 +2999,18 @@ function sevkSec(l){
 }
 function sevkForm(id){
   const l=lotById(id); if(!l) return;
-  const its=l.items.map(it=>({it,ci:C.item.get(l.id+"|"+it.k)})).filter(x=>x.ci&&hereLeft(x.ci)>0.5);
-  const v={date:today(),plates:[""]}; for(const {it,ci} of its) v["q_"+it.k]=Math.round(hereLeft(ci)*1000)/1000;
+  const its=l.items.map(it=>({it,ci:C.item.get(l.id+"|"+it.k)})).filter(x=>x.ci&&mersinKg(x.ci)>0.5);
+  const v={date:today(),plates:[""]}; for(const {it,ci} of its) v["q_"+it.k]=Math.round(mersinKg(ci)*1000)/1000;
   openForm({title:`${l.code} · Irak'a gönder`,values:v,docTarget:{col:"lots",id},docKind:"CMR / taşıma belgesi",fields:[
     {k:"n1",type:"note",text:"Gönderdiğin miktarları yaz (hepsi gidiyorsa olduğu gibi bırak, gitmeyen satırı 0 yap). Mal satılana kadar senin stoğun olarak <b>Irak deposu</b>nda görünür."},
-    ...its.map(({it,ci})=>({k:"q_"+it.k,label:`${itemLabel(it)} — Mersin'de ${nf0.format(hereLeft(ci))} kg`,type:"num"})),
+    ...its.map(({it,ci})=>({k:"q_"+it.k,label:`${itemLabel(it)} — Mersin'de ${nf0.format(mersinKg(ci))} kg`,type:"num"})),
     {k:"date",label:"Sevk tarihi",type:"date",half:true,req:true},
     {k:"trucker",label:"Nakliye firması",half:true,list:()=>uniq([...S.lots.map(z=>z.trucker),...S.lots.flatMap(z=>(z.sevk||[]).map(x=>x.trucker))])},
     {k:"plates",type:"list",label:"TIR plakası",addLabel:"Plaka ekle",ph:"34 ABC 123"},
     {k:"note",label:"Not",ph:"Erbil deposu, Zaho gümrüğü…"},
     {k:"files",type:"files",label:"CMR / beyanname",hint:"İsteğe bağlı"},
   ], onSave: async x=>{
-    const lines=[]; for(const {it,ci} of its){ const kg=+x["q_"+it.k]||0; if(kg<0||Number.isNaN(kg)) return `${itemLabel(it)}: miktar geçersiz.`; if(kg>hereLeft(ci)+0.001) return `${itemLabel(it)}: Mersin'de sadece ${nf0.format(hereLeft(ci))} kg var.`; if(kg>0) lines.push({ik:it.k,kg}); }
+    const lines=[]; for(const {it,ci} of its){ const kg=+x["q_"+it.k]||0; if(kg<0||Number.isNaN(kg)) return `${itemLabel(it)}: miktar geçersiz.`; if(kg>mersinKg(ci)+0.001) return `${itemLabel(it)}: Mersin'de sadece ${nf0.format(mersinKg(ci))} kg var.`; if(kg>0) lines.push({ik:it.k,kg}); }
     if(!lines.length) return "Gönderilen miktarı gir.";
     const sv={id:"sv"+Date.now().toString(36),date:x.date,lines,trucker:(x.trucker||"").trim(),plates:(x.plates||[]).map(p=>p.trim().toUpperCase()).filter(Boolean),note:x.note||"",at:new Date().toISOString(),by:me||null};
     await db.doc("lots/"+id).update({sevk:OP.push(sv),log:logOp(`Irak deposuna sevk: ${lines.map(z=>`${itemLabel(l.items.find(i=>i.k===z.ik))} ${nf0.format(z.kg)} kg`).join(", ")}`),updatedAt:new Date().toISOString(),updatedBy:me||null}); olay("sevk",id);
