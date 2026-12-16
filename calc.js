@@ -115,6 +115,12 @@ const CALC = (() => {
   }
   const kapSum = (list) => { const cs = list.map(kapCalc); return { list, out: sum(cs, (x) => x.out), inn: sum(cs, (x) => x.inn), gain: sum(cs, (x) => x.gain), kur: sum(cs, (x) => x.kur), kes: 0, left: sum(cs, (x) => x.left), wait: cs.some((x) => x.wait) }; };
 
+  /* Depozito (gümrükçüye, gemi firmasına verilen, geri gelecek para): açık = verilen − dönen − kesilen (kendi para biriminde) */
+  function depoCalc(x) {
+    const cur = x.cur === "TL" ? "TL" : "USD", amt = +x.amount || 0, back = sum(x.back || [], (b) => +b.amount || 0), cut = sum(x.cut || [], (c) => +c.amount || 0);
+    const open = Math.max(0, amt - back - cut), lastBack = (x.back || []).map((b) => b.date).sort().pop() || "";
+    return { cur, amt, back, cut, open, openUSD: usd(open, cur, x.kur), amtUSD: usd(amt, cur, x.kur), done: open < 0.5, closed: open < 0.5 ? lastBack || (x.cut || []).map((c) => c.date).sort().pop() || "" : "" };
+  }
   function compute(D) {
     const lots = D.lots || [], sales = D.sales || [], pays = D.pays || [], exps = D.exps || [], kaps = D.kap || [], parties = D.parties || {};
     const item = new Map(), lot = new Map(), sale = new Map(), events = [];
@@ -339,6 +345,9 @@ const CALC = (() => {
       return { "Tarih": j.date, "Firma": H.firm(j.firmId), "Kişi": H.party(j.partyId, j.party), "Mallar": (j.items || []).map((it) => `${lbl(it)} ${Math.round(+it.kg || 0)} kg`).join(", "), "Verilen USD": r2(c.sermaye),
         "Durum": c.sold ? `Satıldı ${j.satis.date}` : "Satılmadı", "Satış USD": c.sold ? r2(c.rev) : "", "Masraf USD": c.sold ? r2(c.masraf) : "", "Kâr USD": c.sold ? r2(c.profit) : "", "Kâr payımız": `%${+j.share || 0}`,
         "Bizim kâr USD": c.sold ? r2(c.ourProfit) : "", "Dönmesi gereken USD": r2(c.owe), "Dönen USD": r2(c.back), "Kalan USD": r2(c.due), "Not": j.note || "" }; });
+    out["Depozitolar"] = (D.depo || []).filter(inFirm).slice().sort(byDate).map((x) => { const c = depoCalc(x);
+      return { "Tarih": x.date, "Firma": H.firm(x.firmId), "Kime": x.who || "", "Ne için": x.kind || "", "Referans": x.ref || "", "Para birimi": c.cur, "Verilen": r2(c.amt), "Dönen": r2(c.back), "Kesilen": r2(c.cut), "Bekleyen": r2(c.open), "Bekleyen USD": r2(c.openUSD),
+        "Beklenen dönüş": x.due || "", "Durum": c.done ? `Kapandı ${c.closed}` : "Bekliyor", "Not": x.note || "" }; });
     out["Fire, iade, kayıp"] = [
       ...lots.flatMap((l) => (l.adj || []).map((a) => { const ci = R.item.get(l.id + "|" + a.ik); return { "Tarih": a.date, "Tür": "Fire / stok düzeltme", "Alım": l.code, "Firma": H.firm(l.firmId), "Ürün": lbl(ci?.it), "kg": +a.kg || 0, "Tutar USD": ci ? r2((+a.kg || 0) * (a.loc === "irak" ? landedIrakOf(ci) : landedOf(ci))) : "", "Not": a.note || a.reason || "" }; })),
       ...lots.flatMap((l) => (l.cred || []).map((r) => ({ "Tarih": r.date, "Tür": +r.kg > 0 ? "Tedarikçiye mal iadesi" : "Tedarikçi indirimi", "Alım": l.code, "Firma": H.firm(l.firmId), "Ürün": +r.kg > 0 ? lbl(l.items.find((i) => i.k === r.ik)) : "", "kg": +r.kg || "", "Tutar USD": r2(usd(r.amount, r.cur, r.kur)), "Not": r.note || "" }))),
@@ -379,5 +388,5 @@ const CALC = (() => {
     return { ci, lines, totalCost, kgIn: ci.kgIn, fireKg, supRetKg, lostKg, sellKg, perKg: sellKg > 0 ? totalCost / sellKg : null, soldKg, rev, avgPrice: soldKg > 0 ? rev / soldKg : null, stockKg: itemStock(ci) + (ci.konsKg || 0) };
   }
 
-  return { compute, partyBalances, sheets, costBreakdown, transitDays, etaOf, legsOf, loadsStatus, itemSplit, lotRest, loadsSorted, LEG_ORD, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
+  return { compute, depoCalc, partyBalances, sheets, costBreakdown, transitDays, etaOf, legsOf, loadsStatus, itemSplit, lotRest, loadsSorted, LEG_ORD, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
 })();

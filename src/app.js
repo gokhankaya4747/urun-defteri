@@ -69,7 +69,7 @@ const VIEWS = [
 ];
 
 /* ---------- durum ---------- */
-const S = {rp:"",lots:[],sales:[],pays:[],exps:[],trf:[],kap:[],isler:[],firms:{},products:{},parties:{},lists:{},settings:{},pending:{},
+const S = {rp:"",lots:[],sales:[],pays:[],exps:[],trf:[],kap:[],isler:[],depo:[],firms:{},products:{},parties:{},lists:{},settings:{},pending:{},
   view:"urunler",firm:"all",prod:"all",stage:"all",market:"all",cari:"ted",q:"",pq:"",year:"all",atype:"all",stack:[],conn:""};
 let db=null, user=null, dl=null, assets=null, me=null, canWrite=true;
 /* kişi bazında gizleme (sahip Ayarlar → Kullanıcılar'dan ayarlar): kar, banka, rapor, excel, sil. Eski "personel" rolü hepsini gizler. */
@@ -145,7 +145,7 @@ const matchProd = (it,pid) => pid.startsWith("n:") ? (!it.productId && key(it.pr
 let toastT; const toast = m => { const t=document.getElementById("toast"); t.textContent=m; t.classList.add("on"); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove("on"),2600); };
 const blobA = (id,attr="src") => `data-blob${attr==="href"?"-href":""}="${esc(id)}"`;
 const svg = (p,s=20) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
-const colArr = col => ({lots:S.lots,sales:S.sales,pays:S.pays,exps:S.exps,kap:S.kap,trf:S.trf,isler:S.isler,parties:Object.entries(S.parties).map(([id,p])=>({id,...p})),products:Object.entries(S.products).map(([id,p])=>({id,...p}))}[col]||[]);
+const colArr = col => ({lots:S.lots,sales:S.sales,pays:S.pays,exps:S.exps,kap:S.kap,trf:S.trf,isler:S.isler,depo:S.depo,parties:Object.entries(S.parties).map(([id,p])=>({id,...p})),products:Object.entries(S.products).map(([id,p])=>({id,...p}))}[col]||[]);
 const hasEx = () => S.lots.some(x=>x.ornek)||S.sales.some(x=>x.ornek)||S.pays.some(x=>x.ornek)||S.exps.some(x=>x.ornek)||Object.values(S.parties).some(x=>x.ornek);
 
 /* eski kayıt biçimini (tek ürünlü) yeni biçime çevir */
@@ -305,12 +305,12 @@ function sArrivals(){
   return {title:"Varışlar",body};
 }
 function pendingHTML(){
-  const {kap,kons}=pendingWork(); if(!kap.length&&!kons.length) return "";
+  const {kap,kons}=pendingWork(), dps=depoOpen(); if(!kap.length&&!kons.length&&!dps.length) return "";
   const kr=kap.map(({k,kc})=>{ const s=saleById(k.saleId), l=lotById(k.lotId), dd=daysSince(k.date);
     return `<button type="button" class="row" ${s?`data-sale="${s.id}"`:l?`data-lot="${l.id}"`:""}><span class="typeic kap">KAP</span><span class="main"><div class="t">${esc(s?saleCustomer(s):l?`${l.code} · ${partyName(l.ortak?.partnerId)}`:"—")}</div><div class="sub">${usdf(kc.out)} elden · ${fd(k.date)}${kc.part?` · ${usdf(kc.inn)} geldi, devamı bekleniyor`:" · resmi havale bekleniyor"}</div></span><span class="end"><div class="a" style="color:${dd>7?"var(--warn)":"var(--muted)"}">${dd} gün</div></span></button>`; });
   const or=kons.map(s=>{ const c=SC(s), dd=daysSince(s.date);
     return `<button type="button" class="row" data-sale="${s.id}"><span class="typeic t">KON</span><span class="main"><div class="t">${esc(saleCustomer(s))}</div><div class="sub">${esc([...new Set(c.lines.map(x=>x.ci?itemLabel(x.ci.it):"?"))].join(", "))} · ${nf0.format(c.pendKg)} kg satılmayı bekliyor</div></span><span class="end"><div class="a" style="color:${dd>30?"var(--warn)":"var(--muted)"}">${dd} gün</div></span></button>`; });
-  return `<div class="dsec pendsec"><div class="h"><h4>Bekleyenler</h4></div><div class="panel rows">${[...kr,...or].join("")}</div></div>`;
+  return `<div class="dsec pendsec"><div class="h"><h4>Bekleyenler</h4></div><div class="panel rows">${[...kr,...or,...dps.map(depoRow)].join("")}</div></div>`;
 }
 function vUrunler(){
   let h=`<div class="vh"><h2>Ürünler</h2><button class="btn pri" type="button" data-act="goto-mal">Mal kimde?</button>${canWrite&&db?`<button class="btn" type="button" data-act="set-products">Ürün / model düzenle</button>`:""}</div>`;
@@ -500,7 +500,7 @@ function renderSheet(){
   const top=S.stack[S.stack.length-1];
   if(!top){ root.innerHTML=""; root.dataset.k=""; document.body.style.overflow=""; return; }
   document.body.style.overflow="hidden";
-  const R={is:()=>sIs(top),lot:()=>sLot(top.id),sale:()=>sSale(top.id),pay:()=>sPay(top.id),exp:()=>sExp(top.id),party:()=>sParty(top.pk,top.dir),prod:()=>sProd(top.id),
+  const R={is:()=>sIs(top),depo:()=>sDepo(top),lot:()=>sLot(top.id),sale:()=>sSale(top.id),pay:()=>sPay(top.id),exp:()=>sExp(top.id),party:()=>sParty(top.pk,top.dir),prod:()=>sProd(top.id),
     choose:sChoose,settings:sSettings,setprods:sSetProds,users:sUsers,mail:sMail,notify:()=>sNotify(top),delask:()=>sDelAsk(top),arrivals:sArrivals,hist:()=>sHist(top),costb:()=>sCostB(top),mfa:()=>sMfa(top),ask:()=>sAsk(top),acct:()=>sAcct(top),beyan:()=>sBeyan(top),pdf:()=>sPdf(top),firms:sFirms,setparties:()=>sSetParties(top.kind),doc:()=>sDoc(top),form:()=>formR(top),scan:()=>sScan(top)};
   let r=(R[top.type]||(()=>null))();
   if(!r) r=loadingR("");
@@ -687,7 +687,8 @@ function sLot(id){
     ${credSec(l,c)}
     ${o?"":`<div class="dsec"><div class="h"><h4>Bu alımdan satışlar</h4>${canWrite?`<button class="btn sm" type="button" data-act="sale-lot" data-id="${l.id}">+ Satış</button>`:""}</div><div class="panel rows">${c.sales.length?c.sales.map(saleRow).join(""):`<div class="empty">Henüz satış yok.</div>`}</div></div>`}
     ${o&&c.sales.length?`<div class="dsec"><div class="h"><h4>Ortağın bildirdiği satışlar</h4></div><div class="panel rows">${c.sales.map(saleRow).join("")}</div></div>`:""}
-    <div class="dsec"><div class="h"><h4>Alımın masrafları</h4>${canWrite?`<button class="btn sm" type="button" data-act="exp-lot" data-id="${l.id}">+ Masraf</button>`:""}</div><div class="panel rows">${expRows(c.exps)||`<div class="empty">Alıma bağlı masraf yok. Satışa bağlı masraflar (Irak gümrüğü, TIR) satış ekranında görünür ve buradaki kâra dahildir.</div>`}</div></div>
+    ${(()=>{ const ds=S.depo.filter(x=>x.lotId===l.id); return ds.length?`<div class="dsec"><div class="h"><h4>Depozitolar</h4></div><div class="panel rows">${ds.map(depoRow).join("")}</div></div>`:""; })()}
+    <div class="dsec"><div class="h"><h4>Alımın masrafları</h4>${canWrite?`<button class="btn sm" type="button" data-act="depo-lot" data-id="${l.id}">+ Depozito</button><button class="btn sm" type="button" data-act="exp-lot" data-id="${l.id}">+ Masraf</button>`:""}</div><div class="panel rows">${expRows(c.exps)||`<div class="empty">Alıma bağlı masraf yok. Satışa bağlı masraflar (Irak gümrüğü, TIR) satış ekranında görünür ve buradaki kâra dahildir.</div>`}</div></div>
     <details class="dmore"><summary>İşlem notları</summary><div class="log">${log||"Kayıt yok"}</div></details>
     ${byline(l,"lots")}`;
   const canSevk=canWrite&&db&&(l.status==="depoda"||l.status!=="kapandi"&&lotDepKg(l)>0.5)&&!isIrakDest(l)&&!(l.sevk||[]).length&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&mersinKg(ci)>0.5; });
@@ -820,6 +821,7 @@ function sChoose(){
     ${b("new-pay-in",'<path d="M12 5v14M19 12l-7 7-7-7"/>',"Tahsilat","Müşteriden ya da ortaktan gelen para")}
     ${b("new-pay-out",'<path d="M12 19V5M5 12l7-7 7 7"/>',"Tedarikçiye ödeme","Ön ödeme, ara ödeme ya da bakiye")}
     ${b("new-exp",'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',"İş masrafı","Bir alım ya da satışa ait: navlun, gümrükçü, depo…")}
+    ${b("new-depo",'<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18M7 15h3"/><path d="M16 3l2 3"/>',"Depozito","Gümrükçüye, gemi firmasına verilen; geri gelecek para")}
     ${b("new-is",'<path d="M12 2v20M17 7H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',"Elden iş","Birine alım-satım için verdiğin para; kârdan payın")}
     ${b("new-genexp",'<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>',"Genel gider","İşe bağlı değil: elektrik, doğalgaz, kira, maaş, kredi kartı…")}
     <div class="chh">Irak işleri</div>
@@ -936,6 +938,84 @@ function isSatForm(id){
   onSave:async x=>{ const ppk=(j.items||[]).map((it,i)=>+x["p_"+i]||0); if(ppk.some(p=>!(p>0))) return "Her ürünün ortalama satış fiyatını yaz.";
     await db.doc("isler/"+id).update({satis:{date:x.date,ppk,masraf:+x.masraf||0},updatedAt:new Date().toISOString(),updatedBy:me||null}); }});
 }
+/* ---------- Depozito: gümrükçüye, gemi firmasına verilen, geri gelecek para (konteyner depozitosu, gümrük teminatı…) ----------
+   Para hesaptan çıkar, dönünce hesaba girer; dönmeyen (kesilen) kısım masraf olarak yazılır (exps, depoId ile; hesaptan ikinci kez düşmez). */
+const DEPO_KIND = ["Konteyner depozitosu","Gümrük teminatı","Liman / antrepo","Diğer"];
+const depoById = id => S.depo.find(x=>x.id===id);
+const DPC = x => CALC.depoCalc(x);
+const depoAmt = (v,cur) => cur==="TL"?moneyf(v,"TL"):usdf(v);
+const depoAcc = (x,acc) => isElden(x.firmId)?ELDEN_KASA:(acc||KASA);
+const depoOpen = () => S.depo.filter(inFirm).filter(x=>!DPC(x).done).sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+function depoRow(x){ const c=DPC(x), dd=daysSince(x.date), late=x.due&&days(x.due)<0;
+  return `<button type="button" class="row" data-act="depo-open" data-id="${x.id}"><span class="typeic m">DEP</span><span class="main"><div class="t">${esc(x.who||"—")} · ${esc(x.kind||"depozito")}</div><div class="sub">${fd(x.date)}${x.ref?" · "+esc(x.ref):""}${c.done?" · kapandı":x.due?` · dönmesi ${fd(x.due)}`:""}${c.back>0.5&&!c.done?` · ${depoAmt(c.back,c.cur)} döndü`:""}</div></span>
+    <span class="end"><div class="a">${depoAmt(c.done?c.amt:c.open,c.cur)}</div><div class="b" style="color:${c.done?"":late||dd>30?"var(--warn)":""}">${c.done?(c.cut>0.5?`${depoAmt(c.cut,c.cur)} kesildi`:"geri geldi ✓"):late?`${-days(x.due)} gün gecikti`:`${dd} gündür bekliyor`}</div></span></button>`; }
+function sDepo(top){
+  const x=depoById(top.id); if(!x) return null; const c=DPC(x), W=canWrite&&db, l=x.lotId?lotById(x.lotId):null, s=x.saleId?saleById(x.saleId):null;
+  const mv=[...(x.back||[]).map(m=>({...m,k:"back"})),...(x.cut||[]).map(m=>({...m,k:"cut"}))].sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  const body=`<div class="dhead"><div class="code"><span>${fd(x.date)}</span><span class="pill">Depozito</span>${firmTag(x.firmId)}</div><div class="ttl">${esc(x.who||"—")}</div><div class="muted">${esc(x.kind||"")}${x.ref?" · "+esc(x.ref):""}</div></div>
+    <div class="money"><div><div class="l">Verilen</div><div class="v">${depoAmt(c.amt,c.cur)}</div></div><div><div class="l">Geri gelen</div><div class="v">${depoAmt(c.back,c.cur)}</div></div>${c.cut>0.5?`<div><div class="l">Kesilen (masraf)</div><div class="v bad">${depoAmt(c.cut,c.cur)}</div></div>`:""}<div><div class="l">Bekleyen</div><div class="v ${c.done?"good":"warn"}">${c.done?"Kapandı ✓":depoAmt(c.open,c.cur)}</div></div></div>
+    ${!c.done?`<div class="fnote">${daysSince(x.date)} gündür bekliyor${x.due?` · dönmesi gereken tarih <b>${fd(x.due)}</b>${days(x.due)<0?` (<span style="color:var(--bad)">${-days(x.due)} gün geçti</span>)`:""}`:""}. Uzun süre dönmezse ana sayfada ve bildirimde hatırlatılır.</div>`:""}
+    ${W&&!c.done?`<div class="actbar"><button class="btn pri" type="button" data-act="depo-back" data-id="${x.id}">Geri geldi</button><button class="btn" type="button" data-act="depo-cut" data-id="${x.id}">Kesildi / geri gelmeyecek</button></div>`:""}
+    ${l||s?`<div class="muted" style="font-size:13px">Bağlı iş: ${l?`<button class="linkbtn" type="button" data-lot="${l.id}">${esc(l.code)} · ${esc(lotProducts(l))}</button>`:`<button class="linkbtn" type="button" data-sale="${s.id}">${esc(saleCustomer(s))} satışı ${fd(s.date)}</button>`}</div>`:""}
+    <div class="dsec"><div class="h"><h4>Hareketler</h4></div><div class="panel rows">
+      <div class="row"><span class="typeic o">VER</span><span class="main"><div class="t">Verildi · ${depoAmt(c.amt,c.cur)}</div><div class="sub">${fd(x.date)} · ${esc(plainAcc(String(x.acc||"").split("|")[0])||"—")}</div></span></div>
+      ${mv.map(m=>`<div class="row"><span class="typeic ${m.k==="back"?"t":"m"}">${m.k==="back"?"DÖN":"KES"}</span><span class="main"><div class="t">${m.k==="back"?"Geri geldi":"Kesildi"} · ${depoAmt(+m.amount||0,c.cur)}</div><div class="sub">${fd(m.date)}${m.k==="back"?" · "+esc(plainAcc(String(m.acc||"").split("|")[0])):m.reason?" · "+esc(m.reason):""}${m.k==="cut"?" · masraf olarak yazıldı":""}</div></span>${W?`<span class="end"><button class="btn sm" type="button" data-act="depo-mv-del" data-id="${x.id}" data-k="${m.k}" data-m="${m.id}">Sil</button></span>`:""}</div>`).join("")}
+    </div></div>
+    ${x.note?`<div class="note">${esc(x.note)}</div>`:""}${byline(x,"depo")}`;
+  const foot=canWrite?`<button class="btn" type="button" data-act="depo-edit" data-id="${x.id}">Düzenle</button><span class="sp"></span><button class="btn danger" type="button" data-act="del" data-col="depo" data-id="${x.id}">Sil</button>`:"";
+  return {title:"Depozito",body,foot};
+}
+function depoForm(x,pre={}){
+  const lotO=()=>[["","— Bağlama —"],...S.lots.filter(l=>l.status!=="kapandi"||l.id===x?.lotId).sort((a,b)=>String(b.code).localeCompare(String(a.code))).slice(0,60).map(l=>[l.id,`${l.code} · ${lotProducts(l)} · ${lotSupplier(l)}`])];
+  const v=x?{...x,acc:plainAcc(String(x.acc||"").split("|")[0])||KASA}:{date:today(),firmId:defFirm(),cur:"USD",kind:DEPO_KIND[0],acc:KASA,...pre};
+  openForm({title:x?"Depozitoyu düzenle":"Depozito",values:v,fields:[
+    ...(x?[]:[{k:"n",type:"note",text:"Gümrükçüye, gemi firmasına ya da limana verdiğin, <b>geri gelecek</b> para. Masraf değildir: geri gelene kadar “dışarıdaki param”da durur, unutmaman için hatırlatılır."}]),
+    {k:"who",label:"Kime verdin",req:true,list:()=>uniq([...S.depo.map(z=>z.who),...lists("carriers"),...S.exps.map(z=>z.payee)]),ph:"Arkas, MSC, gümrükçü Ahmet…"},
+    {k:"kind",label:"Ne için",type:"select",options:()=>DEPO_KIND.map(k=>[k,k]),half:true},
+    {k:"ref",label:"Konteyner / beyanname no",half:true,ph:"MSCU1234567"},
+    {k:"firmId",label:"Hangi firmanın parası",type:"seg",options:[["a",firmName("a")],["b",firmName("b")],["x","Elden"]]},
+    {k:"amount",label:"Tutar",type:"num",req:true,half:true},
+    {k:"cur",label:"Para birimi",type:"seg",options:[["USD","USD $"],["TL","TL ₺"]],half:true},
+    {k:"kur",label:"Dolar kuru (TL için)",type:"num",half:true,showIf:y=>y.cur==="TL",hint:"Dolar karşılığını hesaplamak için"},
+    acctSel("acc","Hangi hesaptan / kasadan çıktı",{half:true,showIf:y=>y.firmId!=="x"}),
+    {k:"date",label:"Verildiği tarih",type:"date",req:true,half:true},
+    {k:"due",label:"Ne zaman dönmesi lazım? (biliyorsan)",type:"date",half:true,hint:"Boşsa 30 günden sonra 15 günde bir hatırlatılır"},
+    {k:"lotId",label:"Hangi alımla ilgili (isteğe bağlı)",type:"select",options:lotO,hint:"Kesinti olursa masrafı bu alıma yazılır"},
+    {k:"note",label:"Not",type:"textarea",rows:2}],
+  onSave:async y=>{
+    if(!(y.amount>0)) return "Tutarı yaz."; if(y.cur==="TL"&&!(y.kur>0)) return "TL için dolar kurunu yaz."; if(y.cur==="TL") rememberKur(y.kur);
+    if(x){ const c=DPC(x); if(y.amount<c.back+c.cut-0.5) return `Dönen ve kesilen toplamı (${depoAmt(c.back+c.cut,c.cur)}) tutardan büyük olamaz.`; if(c.back+c.cut>0.5&&y.cur!==c.cur) return "Hareketi olan depozitonun para birimi değiştirilemez."; }
+    const doc={who:(y.who||"").trim(),kind:y.kind||"",ref:String(y.ref||"").trim().toUpperCase(),firmId:y.firmId,amount:y.amount,cur:y.cur==="TL"?"TL":"USD",kur:y.cur==="TL"?y.kur:null,
+      acc:accKey(depoAcc(y,y.acc),y.cur,y.firmId),date:y.date,due:y.due||"",lotId:y.lotId||"",saleId:x?.saleId||pre.saleId||"",note:y.note||""};
+    if(x){ await db.doc("depo/"+x.id).update({...doc,updatedAt:new Date().toISOString(),updatedBy:me||null}); return; }
+    const ref=db.collection("depo").doc(); await ref.set(stamp({...doc,back:[],cut:[]},true)); return {open:{type:"depo",id:ref.id}};
+  }});
+}
+function depoBackForm(id){
+  const x=depoById(id); if(!x) return; const c=DPC(x);
+  openForm({title:"Depozito geri geldi",values:{date:today(),amount:Math.round(c.open*100)/100,acc:plainAcc(String(x.acc||"").split("|")[0])||KASA},fields:[
+    {k:"n",type:"note",text:`<b>${esc(x.who||"")}</b> · bekleyen ${depoAmt(c.open,c.cur)}. Bir kısmı geldiyse gelen tutarı yaz; kesilen varsa sonra “Kesildi” ile gir.`},
+    {k:"amount",label:`Gelen tutar (${c.cur==="TL"?"TL":"USD"})`,type:"num",req:true,half:true},{k:"date",label:"Tarih",type:"date",req:true,half:true},
+    acctSel("acc","Hangi hesaba / kasaya geldi",{half:true,showIf:()=>!isElden(x.firmId)}),{k:"note",label:"Not",half:true}],
+  onSave:async y=>{ if(!(y.amount>0)) return "Tutarı yaz."; if(y.amount>c.open+0.5) return `Bekleyen ${depoAmt(c.open,c.cur)}; fazlası girilemez.`;
+    await db.doc("depo/"+id).update({back:OP.push({id:"b"+Date.now().toString(36),date:y.date,amount:y.amount,acc:accKey(depoAcc(x,y.acc),c.cur,x.firmId),note:y.note||""}),updatedAt:new Date().toISOString(),updatedBy:me||null}); }});
+}
+function depoCutForm(id){
+  const x=depoById(id); if(!x) return; const c=DPC(x), l=x.lotId?lotById(x.lotId):null;
+  openForm({title:"Depozito kesildi",values:{date:today(),amount:Math.round(c.open*100)/100,reason:""},fields:[
+    {k:"n",type:"note",text:`Geri gelmeyecek kısım (demuraj, konteyner hasarı, ceza…). <b>Masraf olarak yazılır</b>${l?` (${esc(l.code)} alımına)`:" (genel gider olarak)"}; hesaptan tekrar düşmez, para zaten verilirken çıktı.`},
+    {k:"amount",label:`Kesilen tutar (${c.cur==="TL"?"TL":"USD"})`,type:"num",req:true,half:true},{k:"date",label:"Tarih",type:"date",req:true,half:true},
+    {k:"reason",label:"Neden",ph:"Demuraj, hasar, gecikme cezası…"}],
+  onSave:async y=>{ if(!(y.amount>0)) return "Tutarı yaz."; if(y.amount>c.open+0.5) return `Bekleyen ${depoAmt(c.open,c.cur)}; fazlası girilemez.`;
+    const mid="c"+Date.now().toString(36), eref=db.collection("exps").doc();
+    await eref.set(stamp({firmId:x.firmId,date:y.date,cat:"Depozito kesintisi",payee:x.who||"",amount:y.amount,cur:c.cur,kur:c.cur==="TL"?x.kur:null,lotId:x.lotId||"",saleId:x.saleId||"",paidBy:"biz",bank:"",docNo:"",note:`${x.kind||"Depozito"}${x.ref?" "+x.ref:""}${y.reason?" · "+y.reason:""}`,depoId:id},true));
+    await db.doc("depo/"+id).update({cut:OP.push({id:mid,date:y.date,amount:y.amount,reason:y.reason||"",expId:eref.id}),updatedAt:new Date().toISOString(),updatedBy:me||null}); }});
+}
+async function depoMvDel(btn){
+  const x=depoById(btn.dataset.id); if(!x) return; const k=btn.dataset.k, m=(x[k]||[]).find(z=>z.id===btn.dataset.m); if(!m) return;
+  return armDel(btn,async()=>{ if(k==="cut"&&m.expId&&S.exps.some(e=>e.id===m.expId)) await db.doc("exps/"+m.expId).delete();
+    await db.doc("depo/"+x.id).update({[k]:OP.pull("id",m.id),updatedAt:new Date().toISOString(),updatedBy:me||null}); });
+}
 /* ---------- satış sevkiyatı: müşteriye giden mal (Hazırlanıyor → Yüklendi → Yolda → Teslim edildi) ---------- */
 const SHIP_ST = [["hazir","Hazırlanıyor"],["yuklendi","Yüklendi"],["yolda","Yolda"],["teslim","Teslim edildi"]];
 const shipName = k => (SHIP_ST.find(x=>x[0]===k)||[,""])[1];
@@ -1028,7 +1108,7 @@ function sMfa(top){
     foot:on?`<button class="btn danger" type="button" data-act="mfa-off" data-id="${esc(top.list[0].id)}">Kapat</button>`:`<span class="sp"></span><button class="btn pri" type="button" data-act="mfa-on">Aç</button>`};
 }
 /* ---------- değişiklik geçmişi ve geri alma ---------- */
-const COLN = {isler:"Elden iş",lots:"Alım",sales:"Satış",pays:"Ödeme / tahsilat",exps:"Masraf",kap:"Kapama",parties:"Rehber",products:"Ürün",trf:"Transfer",lists:"Liste",firms:"Firma"};
+const COLN = {isler:"Elden iş",depo:"Depozito",lots:"Alım",sales:"Satış",pays:"Ödeme / tahsilat",exps:"Masraf",kap:"Kapama",parties:"Rehber",products:"Ürün",trf:"Transfer",lists:"Liste",firms:"Firma"};
 const FLD = {date:"Tarih",amount:"Tutar",cur:"Para birimi",kur:"Kur",note:"Not",kind:"Açıklama",bank:"Hesap",method:"Yöntem",partyId:"Firma / kişi",customerId:"Müşteri",supplierId:"Tedarikçi",firmId:"Firma",items:"Kalemler",status:"Aşama",loads:"Yüklemeler",real:"Satıldı girişleri",ret:"İade / kayıp",ins:"Resmi havaleler",out:"Elden giden",outAcc:"Çıkan hesap",adj:"Fire / düzeltme",sevk:"Irak sevkleri",cred:"Tedarikçi iade / indirim",docs:"Belgeler",market:"Pazar",docNo:"Belge no",dueDate:"Vade",payDue:"Ödeme vadesi",eta:"Tahmini varış",arriveDate:"Varış",loadDate:"Yükleme",orderDate:"Sipariş",cat:"Masraf türü",payee:"Kime",paidBy:"Kim ödedi",saleId:"Bağlı satış",lotId:"Bağlı alım",ortak:"Ortaklık",cRate:"Çarşı kuru",bRate:"Banka kuru",done:"Tamamlandı",realLater:"Konsinye",dest:"Varış yeri",transport:"Taşıma",carrier:"Gemi firması",trucker:"Nakliye",plates:"Plaka",cntNos:"Konteyner no",cnt:"Konteyner sayısı",bl:"Konşimento",booking:"Booking",origin:"Menşe",incoterm:"Teslim",payTerms:"Ödeme şekli",plate:"Plaka",priceUnit:"Fiyat birimi",statusDates:"Aşama tarihleri",name:"Ad",models:"Modeller",code:"Kod",invoiceNo:"Fatura no",cmr:"CMR",phone:"Telefon",email:"E-posta",person:"İlgili kişi",address:"Adres",country:"Ülke",from:"Çıkan hesap",to:"Giren hesap",in:"Giren tutar",ciNo:"Fatura no",pfNo:"Proforma no",party:"Firma / kişi",customer:"Müşteri",supplier:"Tedarikçi"};
 const HIDE_F = new Set(["_v","updatedAt","updatedBy","createdAt","createdBy","log","ornek"]);
 const hv = (k,v) => { if(v==null||v==="") return "—"; if(typeof v==="boolean") return v?"evet":"hayır"; if(typeof v==="number") return nf2.format(v);
@@ -1047,7 +1127,7 @@ function histDiff(o,n){
 }
 const histTitle = (col,d) => { if(!d) return COLN[col]||col; if(col==="lots") return `${d.code||"Alım"} · ${[...new Set((d.items||[]).map(it=>itemProd(it)))].join(", ")}`; if(col==="sales") return `Satış ${fds(d.date)} · ${partyName(d.customerId,d.customer)}`;
   if(col==="pays") return `${d.dir==="out"?"Ödeme":"Tahsilat"} ${fds(d.date)} · ${partyName(d.partyId,d.party)} · ${moneyf(+d.amount||0,d.cur)}`; if(col==="exps") return `Masraf ${fds(d.date)} · ${d.cat||""} · ${moneyf(+d.amount||0,d.cur)}`;
-  if(col==="kap") return `Kapama ${fds(d.date)} · ${usdf(+d.out||0)} elden`; if(col==="isler") return `Elden iş ${fds(d.date)} · ${partyName(d.partyId,d.party)}`; return `${COLN[col]||col} · ${d.name||d.code||""}`; };
+  if(col==="kap") return `Kapama ${fds(d.date)} · ${usdf(+d.out||0)} elden`; if(col==="isler") return `Elden iş ${fds(d.date)} · ${partyName(d.partyId,d.party)}`; if(col==="depo") return `Depozito ${fds(d.date)} · ${d.who||""}`; return `${COLN[col]||col} · ${d.name||d.code||""}`; };
 const hTime = at => `${fd(String(at).slice(0,10))} ${new Date(at).toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit"})}`;
 const OPN = {insert:"Oluşturdu",update:"Değiştirdi",delete:"Sildi"};
 function histRow(h,withTitle){
@@ -2464,7 +2544,7 @@ function accMoves(){
   for(const p of S.pays){ if(!BANK_FIRMS.includes(p.firmId)) continue; const b=isElden(p.firmId)?ELDEN_KASA:(p.bank||(key(p.method)==="nakit"?KASA:""));
     const mv={date:p.date,amt:(p.dir==="out"?-1:1)*(+p.amount||0),t:`${payTypeLabel(p)} · ${payParty(p)}${p.kind?" · "+p.kind:""}`,attr:`data-pay="${p.id}"`};
     if(b) m.push({...mv,acc:accKey(b,p.cur,p.firmId)}); else none.push({...mv,cur:p.cur,firm:p.firmId}); }
-  for(const x of S.exps){ if(x.paidBy==="ortak"||x.paidBy==="alici"||!BANK_FIRMS.includes(x.firmId)) continue; const b=isElden(x.firmId)?ELDEN_KASA:x.bank;
+  for(const x of S.exps){ if(x.depoId||x.paidBy==="ortak"||x.paidBy==="alici"||!BANK_FIRMS.includes(x.firmId)) continue; /* depozito kesintisi: para verilirken zaten çıktı */ const b=isElden(x.firmId)?ELDEN_KASA:x.bank;
     if(!b){ none.push({date:x.date,amt:-(+x.amount||0),t:`Masraf · ${x.cat||""}`,attr:`data-exp="${x.id}"`,cur:x.cur,firm:x.firmId}); continue; } m.push({acc:accKey(b,x.cur,x.firmId),date:x.date,amt:-(+x.amount||0),t:`Masraf · ${x.cat||""}${x.payee?" · "+x.payee:""}`,attr:`data-exp="${x.id}"`}); }
   for(const k of S.kap){ if(k.firmId!=="a"&&k.firmId!=="b") continue; const who=k.saleId?saleCustomer(saleById(k.saleId)||{}):k.lotId?(lotById(k.lotId)?.code||""):"";
     m.push({acc:firmAcc(k.outAcc||accKey(KASA,"USD"),k.firmId),date:k.date,amt:-(+k.out||0),t:`Kapama · elden gönderildi${who?" · "+who:""}`,attr:k.saleId?`data-sale="${k.saleId}"`:k.lotId?`data-lot="${k.lotId}"`:""});
@@ -2472,6 +2552,9 @@ function accMoves(){
   for(const j of S.isler){ if(!BANK_FIRMS.includes(j.firmId)) continue; const who=partyName(j.partyId,j.party);
     for(const x of (j.ver||[])) m.push({acc:firmAcc(x.acc||accKey(isElden(j.firmId)?ELDEN_KASA:KASA,"USD",j.firmId),j.firmId),date:x.date,amt:-(+x.amount||0),t:`Elden iş · ${who} · verildi`,attr:`data-act="is-open" data-id="${j.id}"`});
     for(const x of (j.don||[])) m.push({acc:firmAcc(x.acc||accKey(isElden(j.firmId)?ELDEN_KASA:KASA,"USD",j.firmId),j.firmId),date:x.date,amt:+x.amount||0,t:`Elden iş · ${who} · döndü`,attr:`data-act="is-open" data-id="${j.id}"`}); }
+  for(const x of S.depo){ if(!BANK_FIRMS.includes(x.firmId)) continue; const who=`Depozito · ${x.who||""}${x.ref?" · "+x.ref:""}`, at=`data-act="depo-open" data-id="${x.id}"`, def=accKey(isElden(x.firmId)?ELDEN_KASA:KASA,x.cur,x.firmId);
+    m.push({acc:firmAcc(x.acc||def,x.firmId),date:x.date,amt:-(+x.amount||0),t:`${who} · verildi`,attr:at});
+    for(const b of (x.back||[])) m.push({acc:firmAcc(b.acc||def,x.firmId),date:b.date,amt:+b.amount||0,t:`${who} · geri geldi`,attr:at}); }
   for(const t of S.trf){ m.push({acc:t.from,date:t.date,amt:-(+t.out||0),t:`Transfer → ${accName(t.to)}`,trf:t.id}); m.push({acc:t.to,date:t.date,amt:+t.in||0,t:`Transfer ← ${accName(t.from)}`,trf:t.id}); }
   return {m,none};
 }
@@ -2651,7 +2734,7 @@ function position(){
   const kur=kurFor(today())?.rate||0; let cash=0, tlNoKur=0;
   for(const f of BANK_FIRMS) if(S.firm==="all"||S.firm===f) for(const a of accounts(f).list){ if(a.k.endsWith("|TL")){ if(kur) cash+=a.bal/kur; else tlNoKur+=a.bal; } else cash+=a.bal; }
   const assets=[["Mersin SB'deki mal",st.dep],["Irak deposundaki mal",st.irak],["Yoldaki mal",st.yol],["Siparişteki mal",st.ord],["Konsinyedeki mal (müşteride)",st.kons],["Ortaktaki mal (ortak alım, satılmamış)",st.ortak],
-    ["Müşteri, ortak ve elden iş alacakları",pos(PB.cus)],["Tedarikçilere verilen avans",neg(PB.sup)],["Kapamada bekleyen nakit",kapWait],...(GZ("banka")?[]:[[`Kasa ve bankalar${kur?` <span class="muted">(TL hesaplar ${nf4.format(kur)} kurla)</span>`:""}`,cash]])];
+    ["Müşteri, ortak ve elden iş alacakları",pos(PB.cus)],["Tedarikçilere verilen avans",neg(PB.sup)],["Kapamada bekleyen nakit",kapWait],["Depozitolarda bekleyen para",sum(depoOpen(),x=>DPC(x).openUSD)],...(GZ("banka")?[]:[[`Kasa ve bankalar${kur?` <span class="muted">(TL hesaplar ${nf4.format(kur)} kurla)</span>`:""}`,cash]])];
   const debts=[["Tedarikçilere borç",pos(PB.sup)],["Müşterilerden alınan avans",neg(PB.cus)]];
   return {assets,debts,tA:sum(assets,x=>x[1]),tD:sum(debts,x=>x[1]),tlNoKur};
 }
@@ -2665,6 +2748,7 @@ function vDurum(){
   for(const k of S.kap.filter(inFirm)){ const kc=CALC.kapCalc(k); if(!kc.wait) continue; const s=saleById(k.saleId), l=lotById(k.lotId); out.push([`${esc(s?saleCustomer(s):l?partyName(l.ortak?.partnerId):"—")} <span class="muted">· kapama, resmi havale bekleniyor</span>`,kc.out-kc.inn,s?`data-sale="${s.id}"`:l?`data-lot="${l.id}"`:""]); }
   for(const s of S.sales.filter(inFirm)){ const c=SC(s); if(!c.kapLeft) continue; const net=c.kapLeft+c.gave-c.buyerExp; if(Math.abs(net)>1) out.push([`${esc(saleCustomer(s))} <span class="muted">· ${net>0?"kapamadan masraf sonrası kalan":"kapamada cebinden koyduğu (bizim borç)"}</span>`,net,`data-sale="${s.id}"`]); }
   for(const j of S.isler.filter(inFirm)){ const c=IC(j); if(Math.abs(c.due)>1) out.push([`${esc(partyName(j.partyId,j.party))} <span class="muted">· elden iş${c.sold?"":", mal satılmadı"}</span>`,c.due,`data-act="is-open" data-id="${j.id}"`]); }
+  for(const x of depoOpen()) out.push([`${esc(x.who||"—")} <span class="muted">· depozito${x.ref?" "+esc(x.ref):""}, ${daysSince(x.date)} gün</span>`,DPC(x).openUSD,`data-act="depo-open" data-id="${x.id}"`]);
   if(out.length) h+=`<div class="dsec"><div class="h"><h4>Dışarıdaki param</h4></div><div class="panel"><table class="ledger"><tbody>${out.map(([a,v,at])=>`<tr class="click" ${at} tabindex="0"><td>${a}</td><td class="r" style="color:${v<0?"var(--bad)":""}">${v<0?"−":""}${usdf(Math.abs(v))}</td></tr>`).join("")}</tbody><tfoot><tr><td>Toplam</td><td class="r">${usdf(sum(out,x=>x[1]))}</td></tr></tfoot></table></div>
     <p class="muted foot-note">Elden verilip henüz dönmeyen para. Yukarıdaki varlıkların içinde sayılır; burada kişi kişi gösterilir.</p></div>`;
   if(P.tlNoKur) h+=`<p class="muted foot-note">TL hesaplardaki ${moneyf(P.tlNoKur,"TL")} kur bilgisi olmadığı için toplama girmedi.</p>`;
@@ -3197,8 +3281,8 @@ async function pushPref(k,val){
 }
 /* bildirimden gelen bağlantıyı aç (#lot=…, #sale=…) */
 function handleHash(){
-  const m=location.hash.match(/^#(lot|sale|pay|exp)=([\w-]+)$/); if(!m) return false;
-  const [,ty,id]=m; const col={lot:"lots",sale:"sales",pay:"pays",exp:"exps"}[ty];
+  const m=location.hash.match(/^#(lot|sale|pay|exp|depo)=([\w-]+)$/); if(!m) return false;
+  const [,ty,id]=m; const col={lot:"lots",sale:"sales",pay:"pays",exp:"exps",depo:"depo"}[ty];
   if(!colArr(col).some(x=>x.id===id)) return false;
   history.replaceState(null,"",location.pathname+location.search); closeAll(); openSheet({type:ty,id}); return true;
 }
@@ -3231,6 +3315,7 @@ document.addEventListener("click",e=>{
     if(a==="adj-del") return armDel(t,()=>{ const l=lotById(d.id); return db.doc("lots/"+d.id).update({adj:OP.pull("id",d.a)}); });
     if(a==="kap-del") return armDel(t,()=>db.doc("kap/"+d.id).delete());
     if(a==="cred-del") return armDel(t,()=>{ const l=lotById(d.id); if(!l) return; return db.doc("lots/"+l.id).update({cred:OP.pull("id",d.r),updatedAt:new Date().toISOString(),updatedBy:me||null}); });
+    if(a==="depo-mv-del") return depoMvDel(t);
     if(a==="is-mv-del") return armDel(t,()=>db.doc("isler/"+d.id).update({[d.k]:OP.pull("id",d.m),updatedAt:new Date().toISOString(),updatedBy:me||null}));
     if(a==="mut-del") return armDel(t,()=>db.doc("parties/"+d.id).update({mut:OP.pull("id",d.m)}));
     if(a==="ret-del") return armDel(t,()=>{ const s=saleById(d.id); if(!s) return; return db.doc("sales/"+s.id).update({ret:OP.pull("id",d.r),updatedAt:new Date().toISOString(),updatedBy:me||null}); });
@@ -3284,7 +3369,7 @@ document.addEventListener("click",e=>{
       "q-flush":()=>{ window.__queue?.flush().then(netBar); },
       "arrivals":()=>openSheet({type:"arrivals"}),
       "bal-open":()=>openingForm(), "ship-edit":()=>shipForm(d.id,d.st), "set-transit":()=>transitForm(),
-      "new-is":()=>isForm(null), "is-open":()=>openSheet({type:"is",id:d.id}), "is-edit":()=>isForm(isById(d.id)), "is-sat":()=>isSatForm(d.id), "is-ver":()=>isMoneyForm(d.id,"ver"), "is-don":()=>isMoneyForm(d.id,"don"),
+      "new-is":()=>isForm(null), "new-depo":()=>depoForm(null), "depo-lot":()=>depoForm(null,{lotId:d.id,firmId:lotById(d.id)?.firmId||defFirm()}), "depo-open":()=>openSheet({type:"depo",id:d.id}), "depo-edit":()=>depoForm(depoById(d.id)), "depo-back":()=>depoBackForm(d.id), "depo-cut":()=>depoCutForm(d.id), "is-open":()=>openSheet({type:"is",id:d.id}), "is-edit":()=>isForm(isById(d.id)), "is-sat":()=>isSatForm(d.id), "is-ver":()=>isMoneyForm(d.id,"ver"), "is-don":()=>isMoneyForm(d.id,"don"),
       "sat-tab":()=>{ S.satv=d.k; S.market="all"; render(); },
       "hist-all":()=>{ openSheet({type:"hist"}); loadHist(S.stack[S.stack.length-1]); },
       "hist-tab":()=>{ const top=S.stack[S.stack.length-1]; top.only=d.only; top.rows=null; renderSheet(); loadHist(top); },
@@ -3380,6 +3465,7 @@ async function init(){
   sub("trf",s=>{ S.trf=map(s); });
   sub("kap",s=>{ S.kap=map(s); });
   sub("isler",s=>{ S.isler=map(s); });
+  sub("depo",s=>{ S.depo=map(s); });
 }
 init();
 })();

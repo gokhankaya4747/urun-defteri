@@ -237,6 +237,14 @@ T("kısmi yükleme: 400 ton alım, 200 ton yüklendi → stok aşamaya göre bö
   invariants(D, CALC.compute(D), "kismi-yukleme");
 });
 
+T("depozito: verilen − dönen − kesilen; TL kurla dolara çevrilir", () => {
+  let c = CALC.depoCalc({ amount: 5000, cur: "USD", back: [{ amount: 3000, date: "2026-12-01" }], cut: [{ amount: 500, date: "2026-12-02" }] });
+  assert.equal(c.open, 1500); assert.equal(c.done, false);
+  c = CALC.depoCalc({ amount: 100000, cur: "TL", kur: 40, back: [{ amount: 100000, date: "2027-01-05" }] }); assert.equal(c.done, true); assert.equal(c.closed, "2027-01-05"); near(c.amtUSD, 2500, "TL kur");
+  const D = base(); D.depo = [{ id: "d1", firmId: "a", date: "2026-11-01", who: "Arkas", amount: 2000, cur: "USD", back: [], cut: [] }]; const R = CALC.compute(D);
+  const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (it) => it.productId, stage: (l) => l.status }); assert.equal(SH["Depozitolar"][0]["Bekleyen USD"], 2000);
+});
+
 T("Excel sayfaları = olaylar (Kâr hareketleri toplamı)", () => {
   const D = base(), R = CALC.compute(D);
   const SH = CALC.sheets(D, R, { firm: (x) => x, party: (i, f) => f || i, prod: (it) => it.productId, stage: (l) => l.status });

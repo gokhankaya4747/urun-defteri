@@ -230,6 +230,12 @@ const CALC = (() => {
   }
   const kapSum = (list) => { const cs = list.map(kapCalc); return { list, out: sum(cs, (x) => x.out), inn: sum(cs, (x) => x.inn), gain: sum(cs, (x) => x.gain), kur: sum(cs, (x) => x.kur), kes: 0, left: sum(cs, (x) => x.left), wait: cs.some((x) => x.wait) }; };
 
+  /* Depozito (gümrükçüye, gemi firmasına verilen, geri gelecek para): açık = verilen − dönen − kesilen (kendi para biriminde) */
+  function depoCalc(x) {
+    const cur = x.cur === "TL" ? "TL" : "USD", amt = +x.amount || 0, back = sum(x.back || [], (b) => +b.amount || 0), cut = sum(x.cut || [], (c) => +c.amount || 0);
+    const open = Math.max(0, amt - back - cut), lastBack = (x.back || []).map((b) => b.date).sort().pop() || "";
+    return { cur, amt, back, cut, open, openUSD: usd(open, cur, x.kur), amtUSD: usd(amt, cur, x.kur), done: open < 0.5, closed: open < 0.5 ? lastBack || (x.cut || []).map((c) => c.date).sort().pop() || "" : "" };
+  }
   function compute(D) {
     const lots = D.lots || [], sales = D.sales || [], pays = D.pays || [], exps = D.exps || [], kaps = D.kap || [], parties = D.parties || {};
     const item = new Map(), lot = new Map(), sale = new Map(), events = [];
@@ -454,6 +460,9 @@ const CALC = (() => {
       return { "Tarih": j.date, "Firma": H.firm(j.firmId), "Kişi": H.party(j.partyId, j.party), "Mallar": (j.items || []).map((it) => `${lbl(it)} ${Math.round(+it.kg || 0)} kg`).join(", "), "Verilen USD": r2(c.sermaye),
         "Durum": c.sold ? `Satıldı ${j.satis.date}` : "Satılmadı", "Satış USD": c.sold ? r2(c.rev) : "", "Masraf USD": c.sold ? r2(c.masraf) : "", "Kâr USD": c.sold ? r2(c.profit) : "", "Kâr payımız": `%${+j.share || 0}`,
         "Bizim kâr USD": c.sold ? r2(c.ourProfit) : "", "Dönmesi gereken USD": r2(c.owe), "Dönen USD": r2(c.back), "Kalan USD": r2(c.due), "Not": j.note || "" }; });
+    out["Depozitolar"] = (D.depo || []).filter(inFirm).slice().sort(byDate).map((x) => { const c = depoCalc(x);
+      return { "Tarih": x.date, "Firma": H.firm(x.firmId), "Kime": x.who || "", "Ne için": x.kind || "", "Referans": x.ref || "", "Para birimi": c.cur, "Verilen": r2(c.amt), "Dönen": r2(c.back), "Kesilen": r2(c.cut), "Bekleyen": r2(c.open), "Bekleyen USD": r2(c.openUSD),
+        "Beklenen dönüş": x.due || "", "Durum": c.done ? `Kapandı ${c.closed}` : "Bekliyor", "Not": x.note || "" }; });
     out["Fire, iade, kayıp"] = [
       ...lots.flatMap((l) => (l.adj || []).map((a) => { const ci = R.item.get(l.id + "|" + a.ik); return { "Tarih": a.date, "Tür": "Fire / stok düzeltme", "Alım": l.code, "Firma": H.firm(l.firmId), "Ürün": lbl(ci?.it), "kg": +a.kg || 0, "Tutar USD": ci ? r2((+a.kg || 0) * (a.loc === "irak" ? landedIrakOf(ci) : landedOf(ci))) : "", "Not": a.note || a.reason || "" }; })),
       ...lots.flatMap((l) => (l.cred || []).map((r) => ({ "Tarih": r.date, "Tür": +r.kg > 0 ? "Tedarikçiye mal iadesi" : "Tedarikçi indirimi", "Alım": l.code, "Firma": H.firm(l.firmId), "Ürün": +r.kg > 0 ? lbl(l.items.find((i) => i.k === r.ik)) : "", "kg": +r.kg || "", "Tutar USD": r2(usd(r.amount, r.cur, r.kur)), "Not": r.note || "" }))),
@@ -494,7 +503,7 @@ const CALC = (() => {
     return { ci, lines, totalCost, kgIn: ci.kgIn, fireKg, supRetKg, lostKg, sellKg, perKg: sellKg > 0 ? totalCost / sellKg : null, soldKg, rev, avgPrice: soldKg > 0 ? rev / soldKg : null, stockKg: itemStock(ci) + (ci.konsKg || 0) };
   }
 
-  return { compute, partyBalances, sheets, costBreakdown, transitDays, etaOf, legsOf, loadsStatus, itemSplit, lotRest, loadsSorted, LEG_ORD, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
+  return { compute, depoCalc, partyBalances, sheets, costBreakdown, transitDays, etaOf, legsOf, loadsStatus, itemSplit, lotRest, loadsSorted, LEG_ORD, saleEtaOf, SALE_TRANSIT, DEF_TRANSIT, kapCalc, kapSum, itemStock, irakLeft, hereLeft, landedOf, landedIrakOf, isCashPay, usd, sum };
 })();
 // </calc.js>
 const usd = (a: any, c: string, k: any) => (c === "TL" || c === "IQD" ? (+k > 0 ? (+a || 0) / +k : 0) : +a || 0);
@@ -516,14 +525,14 @@ function model(rows: { col: string; id: string; data: any }[]) {
   const parties = Object.fromEntries(rows.filter((r) => r.col === "parties").map((r) => [r.id, r.data]));
   const lots = by("lots").map((l: any) => { if (!Array.isArray(l.items) || !l.items.length) l.items = [{ k: "i1", productId: "", product: l.product || "", model: "", kg: +l.kg || 0, price: +l.price || 0, ppk: +l.ppk || 0 }]; return l; });
   const sales = by("sales").map((s: any) => { if (!Array.isArray(s.items)) s.items = s.lotId ? [{ lotId: s.lotId, ik: "i1", kg: +s.kg || 0, ppk: +s.ppk || 0 }] : []; return s; });
-  const pays = by("pays"), exps = by("exps"), trf = by("trf"), kaps = by("kap"), isler = by("isler");
+  const pays = by("pays"), exps = by("exps"), trf = by("trf"), kaps = by("kap"), isler = by("isler"), depo = by("depo");
   const settings = Object.fromEntries(rows.filter((r) => r.col === "settings").map((r) => [r.id, r.data]));
-  const D = { lots, sales, pays, exps, kap: kaps, trf, isler, parties, products, settings };
+  const D = { lots, sales, pays, exps, kap: kaps, trf, isler, depo, parties, products, settings };
   const R = CALC.compute(D);
   const pname = (id?: string, fb?: string) => (id && parties[id]?.name) || fb || "—";
   const prodName = (it: any) => (it?.productId ? products[it.productId]?.name : it?.product) || "—";
   const firm = (id: string) => id === "x" ? "Elden (firmasız)" : firms[id]?.name || ({ a: "Asya Çerez", b: "Gökhan Altın" } as any)[id] || id;
-  return { firms, products, parties, lots, sales, pays, exps, trf, kaps, D, R, items: R.item, saleC: R.sale, lotC: R.lot, pname, prodName, firm };
+  return { firms, products, parties, lots, sales, pays, exps, trf, kaps, depo, D, R, items: R.item, saleC: R.sale, lotC: R.lot, pname, prodName, firm };
 }
 
 /* ---------- 2) haftalık özet + 3) yedek ---------- */
@@ -607,12 +616,15 @@ function digestHtml(M: ReturnType<typeof model>) {
     // bekleyenler: resmi havalesi gelmemiş kapamalar + konsinyede bekleyen mal
     const kw = kaps.map((k: any) => ({ k, kc: CALC.kapCalc(k) })).filter((x: any) => x.kc.wait).sort((a: any, b: any) => String(a.k.date).localeCompare(String(b.k.date)));
     const kons = sales.filter((s: any) => s.realLater && M.saleC.get(s.id).pendKg > 0.5).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
-    if (kw.length || kons.length) {
+    const dps = M.depo.filter((x: any) => fil(x.firmId) && !CALC.depoCalc(x).done).sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+    if (kw.length || kons.length || dps.length) {
       h += `<h2 style="${css.h2}">Bekleyenler</h2>` + tbl(["İş", "Kim", "Tutar / miktar", "Süre"], [
         ...kw.map(({ k, kc }: any) => { const s = M.sales.find((x: any) => x.id === k.saleId), l = M.lots.find((x: any) => x.id === k.lotId); const g = age(k.date);
           return [kc.part ? "Kapama · devamı bekleniyor" : "Kapama · resmi havale bekleniyor", esc(s ? M.pname(s.customerId, s.customer) : l ? `${l.code} · ${M.pname(l.ortak?.partnerId)}` : "—"), `${usdf(kc.out)} elden${kc.part ? ` · ${usdf(kc.inn)} geldi` : ""}`, g > 7 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
         ...kons.map((s: any) => { const c = M.saleC.get(s.id); const g = age(s.date);
           return ["Konsinye · satılmayı bekliyor", esc(M.pname(s.customerId, s.customer)), `${esc([...new Set(c.lines.map((L: any) => L.ci ? itLabel(L.ci.it) : "?"))].join(", "))} · ${fmt0.format(Math.round(c.pendKg))} kg`, g > 30 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
+        ...dps.map((x: any) => { const c = CALC.depoCalc(x), g = age(x.date), late = x.due && daysTo(x.due) < 0;
+          return [`Depozito · ${esc(x.kind || "geri gelecek")}`, esc(x.who || "—") + (x.ref ? ` · ${esc(x.ref)}` : ""), c.cur === "TL" ? fmt0.format(Math.round(c.open)) + " ₺" : usdf(c.open), late || g > 30 ? `<b style="color:#A8530F">${g} gün</b>` : `${g} gün`]; }),
       ], [3]);
     }
     // yoldaki mallar
@@ -991,6 +1003,11 @@ async function doBildirim() {
     alerts.push({ k: `kapwait:${k.id}:${g}`, pref: "irak", title: `Kapamanın resmi havalesi ${g} gündür bekleniyor`, body: `${s ? M.pname(s.customerId, s.customer) : l ? l.code : ""} · ${usdf(kc.out)} elden${kc.part ? ` · ${usdf(kc.inn)} geldi` : ""}`, url: s ? `./#sale=${s.id}` : l ? `./#lot=${l.id}` : "./" }); }
   for (const s of M.sales) { if (!s.realLater) continue; const c = M.saleC.get(s.id); if (!c || c.pendKg <= 0.5) continue; const g = -daysTo(s.date); if (g < 30 || g % 15) continue;
     alerts.push({ k: `konswait:${s.id}:${g}`, pref: "irak", title: `Konsinye mal ${g} gündür müşteride`, body: `${M.pname(s.customerId, s.customer)} · ${fmt0.format(Math.round(c.pendKg))} kg satılmayı bekliyor`, url: `./#sale=${s.id}` }); }
+  // depozito: beklenen dönüş tarihi varsa o gün ve sonra haftada bir; yoksa 30. günden sonra 15 günde bir
+  for (const x of M.depo) { const c = CALC.depoCalc(x); if (c.done) continue; const g = -daysTo(x.date), amt = c.cur === "TL" ? fmt0.format(Math.round(c.open)) + " ₺" : usdf(c.open);
+    const body = `${x.who || "—"}${x.ref ? " · " + x.ref : ""} · ${amt} bekliyor`;
+    if (x.due) { const d = daysTo(x.due); if (d === 0 || (d < 0 && (-d) % 7 === 0)) alerts.push({ k: `depo:${x.id}:${d}`, pref: "due", title: d === 0 ? "Depozitonun dönme günü bugün" : `Depozito ${-d} gün gecikti`, body, url: `./#depo=${x.id}` }); }
+    else if (g >= 30 && g % 15 === 0) alerts.push({ k: `depo:${x.id}:${g}`, pref: "due", title: `Depozito ${g} gündür geri gelmedi`, body, url: `./#depo=${x.id}` }); }
   const fresh = alerts.filter((a) => !log[a.k]);
   const out: any[] = [];
   for (const a of fresh) { out.push({ k: a.k, ...(await pushTo((s) => wantPref(s, a.pref), { title: a.title, body: a.body, url: a.url, tag: a.k })) }); log[a.k] = t; }
