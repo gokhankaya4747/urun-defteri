@@ -673,7 +673,7 @@ function sLot(id){
     ${l.status==="kapandi"&&lotLeft(l)>0.5?`<div class="fnote">Bu alım kapalı ama <b>${nf0.format(lotLeft(l))} kg</b> malı satılmamış görünüyor; bu yüzden Ürünler'de ve satış listesinde çıkmıyor. Mal duruyorsa tekrar aç.${canWrite?` <button class="btn sm pri" type="button" data-setst="depoda">Tekrar aç (${stS(l,"depoda")})</button>`:""}</div>`:""}
     ${money}
     ${track}
-    <div class="dsec"><div class="h"><h4>Mallar</h4>${canWrite&&db&&(STI[l.status]>=4||lotDepKg(l)>0.5)?`<button class="btn sm" type="button" data-act="adj-new" data-id="${l.id}">Fire / stok düzelt</button>`:""}</div>
+    <div class="dsec"><div class="h"><h4>Mallar</h4>${canWrite&&db&&(STI[l.status]>=4||lotDepKg(l)>0.5)?`<button class="btn sm" type="button" data-act="adj-new" data-id="${l.id}">Fire / stok düzelt</button>`:""}${canWrite&&db&&sevkLots().includes(l)?`<button class="btn sm pri" type="button" data-act="sevk-new" data-id="${l.id}">→ Irak deposuna gönder</button>`:""}</div>
     <div class="panel rows">${itRows}</div>${adjSec(l)}</div>
     ${loadsSec(l)}
     ${sevkSec(l)}
@@ -823,6 +823,7 @@ function sChoose(){
     ${b("new-is",'<path d="M12 2v20M17 7H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',"Elden iş","Birine alım-satım için verdiğin para; kârdan payın")}
     ${b("new-genexp",'<path d="M3 21h18M5 21V8l7-5 7 5v13"/><path d="M9 21v-6h6v6"/>',"Genel gider","İşe bağlı değil: elektrik, doğalgaz, kira, maaş, kredi kartı…")}
     <div class="chh">Irak işleri</div>
+    ${b("new-sevk",'<rect x="1" y="7" width="13" height="10" rx="1"/><path d="M14 10h4l3 3v4h-7"/><circle cx="6" cy="18" r="1.6"/><circle cx="17" cy="18" r="1.6"/>',"Irak deposuna gönder","Mersin SB'deki malı satmadan Irak deposuna sevk et")}
     ${b("new-iexp",'<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/>',"Irak'ta ödenen masraf","Alıcının ya da ortağın bizim yerimize ödediği gümrük, vergi, TIR")}
     ${b("new-kap",'<path d="M7 7h11l-3-3M17 17H6l3 3"/>',"Kapama","Elden nakit gönder → resmi havale olarak dön, kur farkı kârı")}
   </div>`};
@@ -3016,6 +3017,16 @@ function sevkForm(id){
     await db.doc("lots/"+id).update({sevk:OP.push(sv),log:logOp(`Irak deposuna sevk: ${lines.map(z=>`${itemLabel(l.items.find(i=>i.k===z.ik))} ${nf0.format(z.kg)} kg`).join(", ")}`),updatedAt:new Date().toISOString(),updatedBy:me||null}); olay("sevk",id);
   }});
 }
+/* + menüsünden: Mersin'de malı olan alımlardan birini seç, sonra sevk formu */
+const sevkLots = () => S.lots.filter(l=>inFirm(l)&&!isIrakDest(l)&&l.status!=="kapandi"&&(l.status==="depoda"||lotDepKg(l)>0.5)&&l.items.some(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&mersinKg(ci)>0.5; }));
+function sevkPick(){
+  const ls=sevkLots().sort((a,b)=>String(b.code).localeCompare(String(a.code)));
+  if(!ls.length) return toast("Mersin SB'de gönderilecek mal yok (gelmiş ve satılmamış mal olması gerekir).");
+  if(ls.length===1) return sevkForm(ls[0].id);
+  const opt=l=>[l.id,`${l.code} · ${lotProducts(l)} · Mersin'de ${l.items.map(it=>{ const ci=C.item.get(l.id+"|"+it.k); return ci&&mersinKg(ci)>0.5?`${itemLabel(it)} ${nf0.format(mersinKg(ci))} kg`:""; }).filter(Boolean).join(", ")} · ${l.ortak?.on?"ortak":firmName(l.firmId)}`];
+  openForm({title:"Irak deposuna gönder",values:{lotId:ls[0].id},fields:[{k:"lotId",label:"Hangi alımın malı gidiyor?",type:"select",options:()=>ls.map(opt),req:true}],
+    onSave:async x=>{ if(!x.lotId) return "Alımı seç."; setTimeout(()=>sevkForm(x.lotId),50); }});
+}
 let sevkArm=null;
 async function sevkDel(btn){
   const l=lotById(btn.dataset.id); const sv=(l?.sevk||[]).find(x=>x.id===btn.dataset.sv); if(!sv) return;
@@ -3250,7 +3261,7 @@ document.addEventListener("click",e=>{
       "edit-lot":()=>lotForm(lotById(d.id)), "edit-sale":()=>saleForm(saleById(d.id)), "edit-pay":()=>{ const p=S.pays.find(p=>p.id===d.id); if(p&&p.dir==="out"&&p.saleId&&saleById(p.saleId)) return buyerPayForm(p.saleId,p); if(p&&isSupRefund(p)) return refundEditForm(p); return payForm(p); }, "edit-exp":()=>expForm(S.exps.find(x=>x.id===d.id)),
       "pay-lot":()=>payForm(null,{dir:"out",lotId:d.id,kind:LC(lotById(d.id)).paid>0?"Bakiye":"Ön ödeme"}),
       "pay-ortak":()=>payForm(null,{dir:"in",target:"l:"+d.id,kind:"Ortak hesap havalesi"}),
-      "sale-lot":()=>saleForm(null,d.id), "load-new":()=>loadForm(d.id,null), "load-edit":()=>loadForm(d.id,d.ld), "load-st":()=>loadStep(d.id,d.ld,d.k), "sevk-new":()=>sevkForm(d.id), "adj-new":()=>adjForm(d.id), "kap-new":()=>kapForm(d.sale?{saleId:d.sale}:{lotId:d.lot}), "kap-in":()=>kapInForm(d.id), "mut-new":()=>mutForm(d.id,d.dir), "ret-new":()=>retForm(d.id), "cred-new":()=>credForm(d.id), "kap-edit":()=>kapForm({id:d.id}), "real-new":()=>realForm(d.id), "buyer-pay":()=>buyerPayForm(d.id), "buyer-exp":()=>{ const s=saleById(d.id); return expForm(null,{link:"sale",saleId:d.id,paidByA:"alici",cat:"Irak gümrüğü",firmId:s?.firmId}); }, "bal-new":()=>balForm(d.k), "trf-new":()=>trfForm(d.k), "sevk-exp":()=>expForm(null,{link:"lot",lotId:d.id,sevkId:d.sv||"",cat:"TIR navlunu (Irak sevki)"}), "pay-sale":()=>payForm(null,{dir:"in",target:"s:"+d.id,kind:"Tahsilat"}),
+      "sale-lot":()=>saleForm(null,d.id), "load-new":()=>loadForm(d.id,null), "load-edit":()=>loadForm(d.id,d.ld), "load-st":()=>loadStep(d.id,d.ld,d.k), "sevk-new":()=>sevkForm(d.id), "new-sevk":()=>sevkPick(), "adj-new":()=>adjForm(d.id), "kap-new":()=>kapForm(d.sale?{saleId:d.sale}:{lotId:d.lot}), "kap-in":()=>kapInForm(d.id), "mut-new":()=>mutForm(d.id,d.dir), "ret-new":()=>retForm(d.id), "cred-new":()=>credForm(d.id), "kap-edit":()=>kapForm({id:d.id}), "real-new":()=>realForm(d.id), "buyer-pay":()=>buyerPayForm(d.id), "buyer-exp":()=>{ const s=saleById(d.id); return expForm(null,{link:"sale",saleId:d.id,paidByA:"alici",cat:"Irak gümrüğü",firmId:s?.firmId}); }, "bal-new":()=>balForm(d.k), "trf-new":()=>trfForm(d.k), "sevk-exp":()=>expForm(null,{link:"lot",lotId:d.id,sevkId:d.sv||"",cat:"TIR navlunu (Irak sevki)"}), "pay-sale":()=>payForm(null,{dir:"in",target:"s:"+d.id,kind:"Tahsilat"}),
       "pay-party":()=>{ const id=d.pk.startsWith("i:")?d.pk.slice(2):""; return payForm(null,d.dir==="out"?{dir:"out",supId:id,kind:"Ödeme"}:{dir:"in",cusId:id,kind:"Tahsilat"}); },
       "exp-lot":()=>expForm(null,{link:"lot",lotId:d.id,cat:"Gümrük müşaviri"}),
       "exp-ortak":()=>expForm(null,{link:"lot",lotId:d.id,paidBy:"ortak",cat:"Irak gümrüğü"}),
